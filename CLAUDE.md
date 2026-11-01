@@ -40,7 +40,7 @@ Configuration
     ├── Instances[name]
     └── Bastions[name] → { Instance, Host, Port, LocalPort }
 ```
-Config is stored as `awsdo_config.json` next to the executable. Every command follows: load config → execute → save config.
+Config is stored at `~/.awsdo/config.json` (a legacy `awsdo_config.json` next to the executable is migrated on startup). Every command follows: load config → execute → save config.
 
 **AWS CLI wrapper pattern** — the tool shells out to `aws` CLI via `exec.Command()` rather than using the AWS SDK. This means AWS CLI must be installed and configured on the host.
 
