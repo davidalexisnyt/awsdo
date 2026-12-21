@@ -17,7 +17,7 @@ import (
 	"strings"
 )
 
-var Version = "1.1.1"
+var Version = "1.1.2"
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 func main() {
