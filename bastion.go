@@ -280,6 +280,47 @@ func promptChooseAmongBastionMatches(matches []bastionByNameMatch) (bastionByNam
 }
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+// fetchRDSDatabases queries RDS databases matching filter and prints the numbered result list.
+// An empty result is not an error; callers decide how to proceed.
+func fetchRDSDatabases(profile, filter string) ([]RDSDatabase, error) {
+	fmt.Println("\nQuerying RDS databases...")
+
+	databases, err := queryRDSDatabases(profile, filter)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query RDS databases: %v", err)
+	}
+
+	if len(databases) == 0 {
+		fmt.Println("No RDS databases found.")
+		return databases, nil
+	}
+
+	fmt.Println("\nAvailable RDS databases:")
+	for i, db := range databases {
+		fmt.Printf("  %d. %s (%s) - %s:%d\n", i+1, db.DBInstanceIdentifier, db.Engine, db.Endpoint, db.Port)
+	}
+
+	return databases, nil
+}
+
+// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+// fetchBastionInstances queries EC2 bastion instances matching filter and fails when none exist.
+func fetchBastionInstances(profile, filter string) ([]EC2Instance, error) {
+	fmt.Println("\nQuerying bastion instances...")
+
+	instances, err := queryBastionInstances(profile, filter)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query bastion instances: %v", err)
+	}
+
+	if len(instances) == 0 {
+		return nil, fmt.Errorf("no bastion instances found")
+	}
+
+	return instances, nil
+}
+
+// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 func addBastion(args []string, config *Configuration) error {
 	flagSet := flag.NewFlagSet("bastions add", flag.ContinueOnError)
 	profile := flagSet.String("profile", "", "--profile <aws cli profile>")
@@ -331,21 +372,9 @@ func addBastion(args []string, config *Configuration) error {
 		}
 	}
 
-	// Query RDS databases
-	fmt.Println("\nQuerying RDS databases...")
-	databases, err := queryRDSDatabases(currentProfile, filter)
+	databases, err := fetchRDSDatabases(currentProfile, filter)
 	if err != nil {
-		return fmt.Errorf("failed to query RDS databases: %v", err)
-	}
-
-	if len(databases) == 0 {
-		fmt.Println("No RDS databases found.")
-	} else {
-		// Display databases and let user select
-		fmt.Println("\nAvailable RDS databases:")
-		for i, db := range databases {
-			fmt.Printf("  %d. %s (%s) - %s:%d\n", i+1, db.DBInstanceIdentifier, db.Engine, db.Endpoint, db.Port)
-		}
+		return err
 	}
 
 	var selectedDB *RDSDatabase
@@ -366,16 +395,9 @@ func addBastion(args []string, config *Configuration) error {
 		}
 	}
 
-	// Query bastion instances
-	fmt.Println("\nQuerying bastion instances...")
-	bastionInstances, err := queryBastionInstances(currentProfile, filter)
-
+	bastionInstances, err := fetchBastionInstances(currentProfile, "")
 	if err != nil {
-		return fmt.Errorf("failed to query bastion instances: %v", err)
-	}
-
-	if len(bastionInstances) == 0 {
-		return fmt.Errorf("no bastion instances found")
+		return err
 	}
 
 	// Display bastion instances and let user select
@@ -613,26 +635,13 @@ func updateBastion(args []string, config *Configuration) error {
 		if err != nil {
 			return err
 		}
+
 		filter = strings.TrimSpace(filterInput)
-		if filter == "" {
-			filter = "bastion"
-		}
 	}
 
-	// Query RDS databases
-	fmt.Println("\nQuerying RDS databases...")
-	databases, err := queryRDSDatabases(currentProfile, filter)
+	databases, err := fetchRDSDatabases(currentProfile, filter)
 	if err != nil {
-		return fmt.Errorf("failed to query RDS databases: %v", err)
-	}
-
-	if len(databases) == 0 {
-		fmt.Println("No RDS databases found.")
-	} else {
-		fmt.Println("\nAvailable RDS databases:")
-		for i, db := range databases {
-			fmt.Printf("  %d. %s (%s) - %s:%d\n", i+1, db.DBInstanceIdentifier, db.Engine, db.Endpoint, db.Port)
-		}
+		return err
 	}
 
 	var selectedDB *RDSDatabase
@@ -655,16 +664,10 @@ func updateBastion(args []string, config *Configuration) error {
 		}
 	}
 
-	// Query bastion instances
-	fmt.Println("\nQuerying bastion instances...")
-
-	bastionInstances, err := queryBastionInstances(currentProfile, filter)
+	filter = "bastion"
+	bastionInstances, err := fetchBastionInstances(currentProfile, filter)
 	if err != nil {
-		return fmt.Errorf("failed to query bastion instances: %v", err)
-	}
-
-	if len(bastionInstances) == 0 {
-		return fmt.Errorf("no bastion instances found")
+		return err
 	}
 
 	var selectedBastionInstance EC2Instance
