@@ -26,6 +26,16 @@ const (
 	esc         = 0x1B // Escape character
 )
 
+var quitCommands = map[string]struct{}{
+	"quit":  {},
+	"q":     {},
+	":q":    {},
+	".q":    {},
+	"exit":  {},
+	":exit": {},
+	".exit": {},
+}
+
 // lineEditor handles line editing with cursor movement and history
 type lineEditor struct {
 	line       []rune   // Current line as runes
@@ -437,20 +447,13 @@ func startREPL(configFile string, config *Configuration) {
 	var originalState *term.State // Original cooked mode state
 	var err error
 
-	// Put terminal in raw mode for the entire session if it's a terminal
+	// Raw mode gives the line editor per-key input. Commands run in cooked mode, so the
+	// terminal is restored before each one and made raw again afterwards.
 	if isTerminal {
 		originalState, err = term.MakeRaw(fd)
 		if err != nil {
-			// If we can't put terminal in raw mode, fall back to simple mode
 			isTerminal = false
 		} else {
-			// Save the raw mode state so we can restore it after commands
-			// The terminal is now in raw mode, so MakeRaw would return the raw state
-			// But we need to get the raw state differently - actually, we can
-			// just call MakeRaw again after restoring, or we can save it now
-			// Actually, let's use a different approach - save original, and
-			// we'll restore to original then make raw again after each command
-			// Restore terminal state when we exit
 			defer term.Restore(fd, originalState)
 		}
 	}
@@ -474,6 +477,14 @@ func startREPL(configFile string, config *Configuration) {
 
 	reader := bufio.NewReader(os.Stdin)
 	editor := newLineEditor(config)
+
+	var env commandEnv
+	env = commandEnv{
+		showDocs: func() { startDocsServerBackground(ctx) },
+		runHistory: func(command string, args []string) {
+			executeREPLCommand(env, command, args, config)
+		},
+	}
 
 	for {
 		// Print green prompt (line editor will handle redrawing)
@@ -517,19 +528,7 @@ func startREPL(configFile string, config *Configuration) {
 			return
 		}
 
-		// Handle Ctrl-L (returns empty string)
-		if inputLine == "" {
-			continue
-		}
-
-		inputLine = strings.TrimSpace(inputLine)
-
-		// Handle empty input
-		if inputLine == "" {
-			continue
-		}
-
-		// Parse command and arguments
+		// Ctrl-L and blank lines both arrive as empty input.
 		args := strings.Fields(inputLine)
 		if len(args) == 0 {
 			continue
@@ -544,7 +543,7 @@ func startREPL(configFile string, config *Configuration) {
 		}
 
 		// Handle exit commands
-		if command == "quit" || command == "q" || command == ":q" || command == ".q" || command == "exit" || command == ":exit" || command == ".exit" {
+		if _, ok := quitCommands[command]; ok {
 			fmt.Println("\033[K")
 			fmt.Println("Goodbye!!")
 			fmt.Println()
@@ -552,7 +551,7 @@ func startREPL(configFile string, config *Configuration) {
 		}
 
 		// Execute command
-		executeREPLCommand(ctx, command, args[1:], config)
+		executeREPLCommand(env, command, args[1:], config)
 
 		// Save configuration after successful command
 		saveConfiguration(configFile, config)
@@ -567,285 +566,25 @@ func startREPL(configFile string, config *Configuration) {
 }
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-// executeREPLCommand routes commands to the appropriate handlers (similar to main.go)
-func executeREPLCommand(ctx context.Context, command string, args []string, config *Configuration) {
+// executeREPLCommand runs one REPL command: the REPL-only commands directly, everything else
+// through the dispatcher it shares with the CLI.
+func executeREPLCommand(env commandEnv, command string, args []string, config *Configuration) {
 	fmt.Println()
 
 	switch command {
-	case "help", ":help", ".h":
-		if len(args) > 0 {
-			showHelp(strings.ToLower(args[0]))
-		} else {
-			showHelp("")
-		}
-
-		fmt.Println()
-	case "login":
-		login(args, config)
-	case "get-credentials", "credentials":
-		if err := getCredentials(args, config); err != nil {
-			reportCommandResult(err)
-		}
-	case "instances":
-		if len(args) < 1 {
-			listInstances(args, config)
-			return
-		}
-
-		subcommand := strings.ToLower(args[0])
-
-		switch subcommand {
-		case "find":
-			findInstances(args[1:], config)
-		case "list", "ls":
-			listInstances(args[1:], config)
-		case "add":
-			if err := addInstance(args[1:], config); err != nil {
-				reportCommandResult(err)
-			}
-		case "update":
-			if err := updateInstance(args[1:], config); err != nil {
-				reportCommandResult(err)
-			}
-		case "remove", "rm":
-			if err := removeInstance(args[1:], config); err != nil {
-				reportCommandResult(err)
-			}
-		case "rename", "mv":
-			if err := renameInstance(args[1:], config); err != nil {
-				reportCommandResult(err)
-			}
-		default:
-			fmt.Printf("Invalid instances subcommand: %s\n", subcommand)
-			fmt.Println("Use 'instances find' to find instances, 'instances list' to list configured instances, 'instances add' to add an instance, 'instances update' to update an instance, 'instances rename' to rename an instance, 'instances remove' to remove an instance, or 'help instances' for more information.")
-		}
-	case "terminal":
-		if err := startSSMSession(args, config); err != nil {
-			reportCommandResult(err)
-		}
-	case "bastion":
-		if err := startBastionTunnel(args, config); err != nil {
-			reportCommandResult(err)
-		}
-	case "bastions":
-		if len(args) < 1 {
-			// Default to 'list' if no subcommand provided
-			listBastions(args, config)
-			return
-		}
-
-		subcommand := strings.ToLower(args[0])
-
-		switch subcommand {
-		case "list", "ls":
-			listBastions(args[1:], config)
-		case "add":
-			if err := addBastion(args[1:], config); err != nil {
-				reportCommandResult(err)
-			}
-		case "update", "up":
-			if err := updateBastion(args[1:], config); err != nil {
-				reportCommandResult(err)
-			}
-		case "remove", "rm":
-			if err := removeBastion(args[1:], config); err != nil {
-				reportCommandResult(err)
-			}
-		case "rename", "mv":
-			if err := renameBastion(args[1:], config); err != nil {
-				reportCommandResult(err)
-			}
-		case "set":
-			if err := setBastion(args[1:], config); err != nil {
-				reportCommandResult(err)
-			}
-		default:
-			fmt.Printf("Invalid bastions subcommand: %s\n", subcommand)
-			fmt.Println("Use 'bastions list' to list bastions, 'bastions add' to add a new bastion, 'bastions update' to update an existing bastion, 'bastions rename' to rename a bastion, or 'bastions remove' to remove a bastion.")
-		}
-	case "profiles":
-		if len(args) < 1 {
-			listProfiles(args, config)
-			return
-		}
-
-		subcommand := strings.ToLower(args[0])
-
-		switch subcommand {
-		case "add":
-			if err := addProfile(args[1:], config); err != nil {
-				reportCommandResult(err)
-			}
-		case "list", "ls":
-			listProfiles(args[1:], config)
-		case "remove", "rm":
-			if err := removeProfile(args[1:], config); err != nil {
-				reportCommandResult(err)
-			}
-		default:
-			fmt.Printf("Invalid profiles subcommand: %s\n", subcommand)
-			fmt.Println("Use 'profiles add <name>', 'profiles list', or 'profiles remove <name>'")
-		}
-	case "history":
-		err := historyCommand(args, config, func(command string, args []string) {
-			executeREPLCommand(ctx, command, args, config)
-		})
-		reportCommandResult(err)
-	case "docs":
-		startDocsServerBackground(ctx)
 	case "clear", "cls", "clr", ".c":
 		fmt.Print(clearScreen)
-	case "ls", "list":
-		if len(args) < 1 {
-			fmt.Println("Usage: ls <instances|bastions|profiles> [options]")
-			fmt.Println("   or: list <instances|bastions|profiles> [options]")
-			return
-		}
-
-		object := strings.ToLower(args[0])
-
-		switch object {
-		case "instances", "instance":
-			listInstances(args[1:], config)
-		case "bastions", "bastion":
-			listBastions(args[1:], config)
-		case "profiles", "profile":
-			listProfiles(args[1:], config)
-		default:
-			fmt.Printf("Invalid object: %s\n", object)
-			fmt.Println("Use 'ls instances', 'ls bastions', or 'ls profiles'")
-		}
-	case "add":
-		if len(args) < 1 {
-			fmt.Println("Usage: add <instance|bastion|profile> [options]")
-			return
-		}
-
-		object := strings.ToLower(args[0])
-
-		switch object {
-		case "instance", "instances":
-			if err := addInstance(args[1:], config); err != nil {
-				reportCommandResult(err)
-			}
-		case "bastion", "bastions":
-			if err := addBastion(args[1:], config); err != nil {
-				reportCommandResult(err)
-			}
-		case "profile", "profiles":
-			if err := addProfile(args[1:], config); err != nil {
-				reportCommandResult(err)
-			}
-		default:
-			fmt.Printf("Invalid object: %s\n", object)
-			fmt.Println("Use 'add instance', 'add bastion', or 'add profile'")
-		}
-	case "update":
-		if len(args) < 1 {
-			fmt.Println("Usage: update <instance|bastion> [options]")
-			return
-		}
-
-		object := strings.ToLower(args[0])
-
-		switch object {
-		case "instance", "instances":
-			if err := updateInstance(args[1:], config); err != nil {
-				reportCommandResult(err)
-			}
-		case "bastion", "bastions":
-			bastionArgs := args[1:]
-			isSet := false
-			for _, a := range bastionArgs {
-				if a == "--host" || strings.HasPrefix(a, "--host=") ||
-					a == "--port" || strings.HasPrefix(a, "--port=") ||
-					a == "--local-port" || strings.HasPrefix(a, "--local-port=") {
-					isSet = true
-					break
-				}
-			}
-			if isSet {
-				if err := setBastion(bastionArgs, config); err != nil {
-					reportCommandResult(err)
-				}
-			} else {
-				if err := updateBastion(bastionArgs, config); err != nil {
-					reportCommandResult(err)
-				}
-			}
-		default:
-			fmt.Printf("Invalid object: %s\n", object)
-			fmt.Println("Use 'update instance' or 'update bastion'")
-		}
-	case "rm":
-		if len(args) < 1 {
-			fmt.Println("Usage: rm <instance|bastion|profile> [options]")
-			return
-		}
-
-		object := strings.ToLower(args[0])
-
-		switch object {
-		case "instance", "instances":
-			if err := removeInstance(args[1:], config); err != nil {
-				reportCommandResult(err)
-			}
-		case "bastion", "bastions":
-			if err := removeBastion(args[1:], config); err != nil {
-				reportCommandResult(err)
-			}
-		case "profile", "profiles":
-			if err := removeProfile(args[1:], config); err != nil {
-				reportCommandResult(err)
-			}
-		default:
-			fmt.Printf("Invalid object: %s\n", object)
-			fmt.Println("Use 'rm instance', 'rm bastion', or 'rm profile'")
-		}
-	case "rename", "mv":
-		if len(args) < 1 {
-			fmt.Println("Usage: rename <instance|bastion> [options] <old name> <new name>")
-			return
-		}
-
-		object := strings.ToLower(args[0])
-
-		switch object {
-		case "instance", "instances":
-			if err := renameInstance(args[1:], config); err != nil {
-				reportCommandResult(err)
-			}
-		case "bastion", "bastions":
-			if err := renameBastion(args[1:], config); err != nil {
-				reportCommandResult(err)
-			}
-		default:
-			fmt.Printf("Invalid object: %s\n", object)
-			fmt.Println("Use 'rename instance' or 'rename bastion'")
-		}
-	case "find":
-		if len(args) < 1 {
-			fmt.Println("Usage: find <instance> [options]")
-			return
-		}
-
-		object := strings.ToLower(args[0])
-
-		switch object {
-		case "instance", "instances":
-			findInstances(args[1:], config)
-		default:
-			fmt.Printf("Invalid object: %s\n", object)
-			fmt.Println("Use 'find instance'")
-		}
-	case "version":
-		fmt.Println("awsdo version", Version)
 		return
 	case "repl":
 		fmt.Println("You are already in the REPL mode.")
 		return
-	default:
-		fmt.Printf("Invalid command: %s\n", command)
-		fmt.Println("Use 'help' to see available commands.")
+	case ":help", ".h":
+		command = "help"
+	}
+
+	reportCommandResult(dispatchCommand(env, command, args, config))
+
+	if command == "help" {
+		fmt.Println()
 	}
 }

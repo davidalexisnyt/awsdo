@@ -69,13 +69,13 @@ func getCredentials(args []string, config *Configuration) error {
 
 	fmt.Println()
 	fmt.Println("Access Key:    ", credentials["AccessKeyId"])
-	fmt.Println("--------------------------------")
+	fmt.Println()
 	fmt.Println("Secret Key:    ", credentials["SecretAccessKey"])
-	fmt.Println("--------------------------------")
+	fmt.Println()
 	fmt.Println("Session Token: ", credentials["SessionToken"])
-	fmt.Println("--------------------------------")
+	fmt.Println()
 	fmt.Println("Expiration:    ", credentials["Expiration"])
-	fmt.Println("--------------------------------")
+	fmt.Println()
 	fmt.Println()
 
 	return nil
