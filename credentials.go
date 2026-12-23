@@ -36,13 +36,8 @@ func getCredentials(args []string, config *Configuration) error {
 	fmt.Println(msg)
 	fmt.Println("-----------------------------------------------------------------------------------------------")
 
-	// Ensure that we're logged in before running the command.
-	if !isLoggedIn(currentProfile) {
-		loginArgs := []string{}
-		loginArgs = append(loginArgs, "--profile", currentProfile)
-		if err := login(loginArgs, config); err != nil {
-			return fmt.Errorf("failed to login: %v", err)
-		}
+	if err := ensureLoggedIn(currentProfile, config); err != nil {
+		return err
 	}
 
 	commandArgs := []string{"configure", "export-credentials", "--profile", currentProfile, "--format", "process"}

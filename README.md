@@ -240,11 +240,11 @@ New bastions are added using the interactive `bastions add` command.
 awsdo bastions add -p <profile> -f <filter>
 ```
 
-You can omit `-f` and enter the filter substring when prompted (it matches EC2 Name tags, same idea as `instances add`). This command will do all the heavy lifting of running multiple AWS commands to gather the information we need to configure our tunnel.
+You can omit `-f` and enter the filter substring when prompted. It matches RDS database identifiers. This command will do all the heavy lifting of running multiple AWS commands to gather the information we need to configure our tunnel.
 
 1. If we're not already logged in to the specified profile, `awsdo` will first go through the AWS authentication steps.
-2. It runs AWS commands to query for available database instances, then displays the list to us, asking us to select the one we're interested in. The endpoint name and port for the server are saved automatically.
-3. It then runs AWS commands to get a list of available EC2 instances whose Name tag contains the filter substring, and presents us with the list so we can pick the appropriate bastion host. The filter is saved in configuration for later updates.
+2. It runs AWS commands to query for database instances matching the filter, then displays the list to us, asking us to select the one we're interested in. The endpoint name and port for the server are saved automatically.
+3. It then runs AWS commands to get a list of EC2 instances whose Name tag contains "bastion", and presents us with the list so we can pick the appropriate bastion host. The filter is saved in configuration for later updates.
 4. It asks us for a name for our new bastion tunnel configuration.
 5. Finally, we are prompted for the local port we'd like to use. It tries to find the first open port on our machine from port 7000 or above and offers that as the default, which we can override with our own choice.
 
@@ -440,6 +440,8 @@ In addition to these help topics, `awsdo` also displays the full documentation (
 awsdo docs
 ```
 
+From the command line the server runs in the foreground; press Ctrl+C to stop it. In the REPL it runs in the background, and `docs stop` shuts it down (it also stops when you leave the REPL).
+
 ## Command History
 
 `awsdo` saves the commands you run to `~/.awsdo/history`. The REPL loads them at startup, so the Up and Down arrows scroll through commands from earlier sessions. Command-line runs are saved only when they succeed; the REPL saves every line you submit.
@@ -459,6 +461,17 @@ eval "$(awsdo shell-init zsh)"
 In zsh, fish, and PowerShell the Up and Down arrows step through awsdo history only while the line starts with `awsdo `; elsewhere they behave as usual. `Ctrl-X h` does the same as Up. Bash uses `Ctrl-X h` and `Ctrl-X H` only. See `awsdo help shell-init`.
 
 Set `commandHistoryLength` in `config.json` to change the number of saved commands (default 100; a negative value turns saving off).
+
+## Using a Different Configuration File
+
+Pass `--config <file>` before the command to run against another configuration file instead of `~/.awsdo/config.json`. This protects your real configuration while you experiment or test.
+
+```bash
+awsdo --config ~/awsdo-test.json bastions add
+awsdo --config ~/awsdo-test.json          # REPL using the test file
+```
+
+The file is created on first save. History for that file is kept in `<file>.history`, so `~/.awsdo/history` is untouched.
 
 ## Configuration File Format
 

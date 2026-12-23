@@ -6,8 +6,8 @@ import (
 )
 
 func TestDispatchCommandErrors(t *testing.T) {
-	cliEnv := commandEnv{prefix: "awsdo ", showDocs: func() {}, runHistory: func(string, []string) {}}
-	replEnv := commandEnv{showDocs: func() {}, runHistory: func(string, []string) {}}
+	cliEnv := commandEnv{prefix: "awsdo ", showDocs: func() error { return nil }, stopDocs: func() error { return nil }, runHistory: func(string, []string) {}}
+	replEnv := commandEnv{showDocs: func() error { return nil }, stopDocs: func() error { return nil }, runHistory: func(string, []string) {}}
 
 	tests := []struct {
 		name    string
@@ -43,19 +43,50 @@ func TestDispatchCommandErrors(t *testing.T) {
 	}
 }
 
-func TestDispatchCommandSimpleCommands(t *testing.T) {
-	var docsShown bool
-
-	env := commandEnv{
-		showDocs:   func() { docsShown = true },
-		runHistory: func(string, []string) {},
+func TestDispatchDocsCommand(t *testing.T) {
+	tests := []struct {
+		name      string
+		args      []string
+		wantCalls string
+		wantErr   string
+	}{
+		{"no argument serves the docs", nil, "show", ""},
+		{"stop stops the server", []string{"stop"}, "stop", ""},
+		{"stop is case-insensitive", []string{"STOP"}, "stop", ""},
+		{"unknown argument", []string{"restart"}, "", "Usage: awsdo docs [stop]"},
+		{"extra arguments", []string{"stop", "now"}, "", "Usage: awsdo docs [stop]"},
 	}
 
-	if err := dispatchCommand(env, "docs", nil, &Configuration{}); err != nil || !docsShown {
-		t.Errorf("docs: err=%v shown=%v", err, docsShown)
-	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var calls string
 
-	if err := dispatchCommand(env, "version", nil, &Configuration{}); err != nil {
+			env := commandEnv{
+				prefix:     "awsdo ",
+				showDocs:   func() error { calls += "show"; return nil },
+				stopDocs:   func() error { calls += "stop"; return nil },
+				runHistory: func(string, []string) {},
+			}
+
+			err := dispatchCommand(env, "docs", test.args, &Configuration{})
+
+			if test.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+					t.Fatalf("error = %v, want %q", err, test.wantErr)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+
+			if calls != test.wantCalls {
+				t.Errorf("calls = %q, want %q", calls, test.wantCalls)
+			}
+		})
+	}
+}
+
+func TestDispatchVersion(t *testing.T) {
+	if err := dispatchCommand(commandEnv{}, "version", nil, &Configuration{}); err != nil {
 		t.Errorf("version: %v", err)
 	}
 }

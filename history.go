@@ -13,9 +13,16 @@ import (
 const defaultHistoryLength = 100
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+// historyFileOverride replaces the default history location when a custom config file is in use.
+var historyFileOverride string
+
 // historyFilePath returns the history file location, or "" when the home
 // directory cannot be determined, which leaves history unpersisted.
 func historyFilePath() string {
+	if historyFileOverride != "" {
+		return historyFileOverride
+	}
+
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""
@@ -156,14 +163,24 @@ func historyCommand(args []string, config *Configuration, run func(command strin
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 // runHistoryEntryInCLI re-runs an entry as a child awsdo process, so the entry
 // goes through the same dispatch, saving and exit codes as typing it.
-func runHistoryEntryInCLI(command string, args []string) {
+func runHistoryEntryInCLI(configPath string) func(command string, args []string) {
+	return func(command string, args []string) {
+		runChildAwsdo(configPath, append([]string{command}, args...))
+	}
+}
+
+func runChildAwsdo(configPath string, childArgs []string) {
 	exePath, err := os.Executable()
 	if err != nil {
 		reportCommandResult(err)
 		os.Exit(1)
 	}
 
-	child := exec.Command(exePath, append([]string{command}, args...)...)
+	if configPath != "" {
+		childArgs = append([]string{"--config", configPath}, childArgs...)
+	}
+
+	child := exec.Command(exePath, childArgs...)
 	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
 
 	err = child.Run()

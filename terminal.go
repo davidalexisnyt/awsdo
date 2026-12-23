@@ -229,15 +229,8 @@ func startSSMSession(args []string, config *Configuration) error {
 	fmt.Println(msg)
 	fmt.Println("-----------------------------------------------------------------------------------------------")
 
-	// Ensure that we're logged in before running the command.
-	if !isLoggedIn(currentProfile) {
-		loginArgs := []string{}
-
-		if len(currentProfile) != 0 {
-			loginArgs = append(loginArgs, "--profile", currentProfile)
-		}
-
-		login(loginArgs, config)
+	if err := ensureLoggedIn(currentProfile, config); err != nil {
+		return err
 	}
 
 	// Let's set up to prevent Ctrl-C from killing the program. Instead, it must

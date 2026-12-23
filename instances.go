@@ -1,13 +1,9 @@
 package main
 
 import (
-	"bufio"
-	"encoding/json"
 	"flag"
 	"fmt"
-	"os/exec"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -49,22 +45,9 @@ func findInstances(args []string, config *Configuration) error {
 		return nil
 	}
 
-	var filter string
-	if *filterFlag != "" {
-		filter = *filterFlag
-	} else if *filterShort != "" {
-		filter = *filterShort
-	} else {
-		// Prompt user for filter text
-		filterInput, err := askForLine("Enter filter text: ")
-		if err != nil {
-			return err
-		}
-		filter = strings.TrimSpace(filterInput)
-
-		if filter == "" {
-			return fmt.Errorf("filter text cannot be empty")
-		}
+	filter, err := resolveFilter(*filterFlag, *filterShort, "", "Enter filter text: ", false)
+	if err != nil {
+		return err
 	}
 
 	currentProfile, err := ensureProfile(config, profile, profileShort)
@@ -72,317 +55,42 @@ func findInstances(args []string, config *Configuration) error {
 		return err
 	}
 
-	if err := validateFilter(filter); err != nil {
-		return err
-	}
-
-	commandArgs := []string{
-		"ec2",
-		"describe-instances",
-		"--query",
-		"Reservations[*].Instances[*].{Instance:InstanceId,AZ:Placement.AvailabilityZone,Name:Tags[?Key=='Name']|[0].Value,Host:PrivateIpAddress,State:State.Name,Type:InstanceType,PublicIP:PublicIpAddress,LaunchTime:LaunchTime}",
-		"--filters",
-		fmt.Sprintf("Name=tag:Name,Values=*%s*", filter),
-		"--output=json",
-	}
-
-	commandArgs = append(commandArgs, "--profile", currentProfile)
-
 	fmt.Printf("\nInstances (%s)\n", currentProfile)
 
-	// Ensure that we're logged in before running the command.
-	if !isLoggedIn(currentProfile) {
-		args := []string{}
-		args = append(args, "--profile", currentProfile)
-
-		login(args, config)
+	if err := ensureLoggedIn(currentProfile, config); err != nil {
+		return err
 	}
 
-	command := exec.Command("aws", commandArgs...)
-	outputStream, err := command.StdoutPipe()
+	instances, err := queryEC2Instances(currentProfile, filter)
 	if err != nil {
 		return err
 	}
 
-	errorStream, err := command.StderrPipe()
-	if err != nil {
-		return err
+	if len(instances) == 0 {
+		fmt.Printf("\nNo EC2 instances found matching filter '%s'.\n\n", filter)
+		return nil
 	}
 
-	go func() {
-		scanner := bufio.NewScanner(errorStream)
-		scanner.Split(bufio.ScanLines)
-
-		for scanner.Scan() {
-			fmt.Println(scanner.Text())
-		}
-
-		if err := scanner.Err(); err != nil {
-			fmt.Println(err)
-		}
-	}()
-
-	err = command.Start()
-	if err != nil {
-		return err
-	}
-
-	scanner := bufio.NewScanner(outputStream)
-	scanner.Split(bufio.ScanLines)
-	outputDoc := strings.Builder{}
-
-	for scanner.Scan() {
-		outputDoc.WriteString(strings.Trim(scanner.Text(), " "))
-	}
-
-	if err := scanner.Err(); err != nil {
-		return err
-	}
-
-	command.Wait()
-	output := outputDoc.String()
-
-	/* Output is an array of an array of instance documents like below.
-	[
-		[
-			{
-				"Instance": "i-0001",
-				"AZ": "us-east-1a",
-				"Name": "my-instance-1"
-			}
-		],
-		[
-			{
-				"Instance": "i-0002",
-				"AZ": "us-east-1a",
-				"Name": "my-instance-2"
-			}
-		]
-	]
-	*/
-
-	if len(output) == 0 {
-		fmt.Println("AWS command failed to return data")
-	}
-
-	var instanceList [][]map[string]string
-
-	if err := json.Unmarshal([]byte(output), &instanceList); err != nil {
-		return err
-	}
-
-	// Set the default instance if there is only one instance in the query results
-	if len(instanceList) == 1 {
+	// A single match becomes the profile's "default" instance.
+	if len(instances) == 1 {
 		profileInfo := config.Profiles[currentProfile]
 		profileInfo.Name = currentProfile
 
-		// Initialize Instances map if nil
 		if profileInfo.Instances == nil {
 			profileInfo.Instances = make(map[string]Instance)
 		}
 
-		// Create a "default" entry in Instances map
-		instanceID := instanceList[0][0]["Instance"]
-		instanceName := instanceList[0][0]["Name"]
-		if instanceName == "" {
-			instanceName = "default"
-		}
-
-		// Get host (private IP) from the query result
-		host := instanceList[0][0]["Host"]
-		if host == "" {
-			host = instanceID // Fallback to instance ID if no private IP available
-		}
-
 		profileInfo.Instances["default"] = Instance{
 			Name:    "default",
-			ID:      instanceID,
+			ID:      instances[0].Instance,
 			Profile: currentProfile,
-			Host:    host,
+			Host:    instances[0].ConnectHost(),
 		}
 
 		config.Profiles[currentProfile] = profileInfo
 	}
 
-	// Format instances as a table
-	if len(instanceList) > 0 {
-		// Calculate maximum column widths
-		maxNameWidth := len("Name")
-		maxInstanceWidth := len("Instance ID")
-		maxHostWidth := len("Host")
-		maxStateWidth := len("State")
-		maxTypeWidth := len("Type")
-		maxPublicIPWidth := len("Public IP")
-		maxLaunchTimeWidth := len("Launch Time")
-
-		for i := range len(instanceList) {
-			name := instanceList[i][0]["Name"]
-
-			if name == "" {
-				name = "(no name)"
-			}
-
-			if len(name) > maxNameWidth {
-				maxNameWidth = len(name)
-			}
-
-			instanceID := instanceList[i][0]["Instance"]
-
-			if len(instanceID) > maxInstanceWidth {
-				maxInstanceWidth = len(instanceID)
-			}
-
-			host := instanceList[i][0]["Host"]
-
-			if host == "" {
-				host = "(no host)"
-			}
-
-			if len(host) > maxHostWidth {
-				maxHostWidth = len(host)
-			}
-
-			state := instanceList[i][0]["State"]
-
-			if state == "" {
-				state = "(unknown)"
-			}
-
-			if len(state) > maxStateWidth {
-				maxStateWidth = len(state)
-			}
-
-			instanceType := instanceList[i][0]["Type"]
-
-			if instanceType == "" {
-				instanceType = "(unknown)"
-			}
-
-			if len(instanceType) > maxTypeWidth {
-				maxTypeWidth = len(instanceType)
-			}
-
-			publicIP := instanceList[i][0]["PublicIP"]
-
-			if publicIP == "" {
-				publicIP = "(none)"
-			}
-
-			if len(publicIP) > maxPublicIPWidth {
-				maxPublicIPWidth = len(publicIP)
-			}
-
-			launchTime := formatLaunchTime(instanceList[i][0]["LaunchTime"])
-
-			if len(launchTime) > maxLaunchTimeWidth {
-				maxLaunchTimeWidth = len(launchTime)
-			}
-		}
-
-		// Add 2 characters padding for readability
-		const padding = 2
-		colNameWidth := maxNameWidth + padding
-		colInstanceWidth := maxInstanceWidth + padding
-		colHostWidth := maxHostWidth + padding
-		colStateWidth := maxStateWidth + padding
-		colTypeWidth := maxTypeWidth + padding
-		colPublicIPWidth := maxPublicIPWidth + padding
-		colLaunchTimeWidth := maxLaunchTimeWidth + padding
-
-		// Helper function to truncate string to width
-		truncate := func(s string, width int) string {
-			if len(s) > width {
-				return s[:width-3] + "..."
-			}
-
-			return s + strings.Repeat(" ", width-len(s))
-		}
-
-		// ANSI escape codes for bold
-		bold := "\033[1m"
-		reset := "\033[0m"
-
-		// Print top border
-		fmt.Printf("┌%s┬%s┬%s┬%s┬%s┬%s┬%s┐\n",
-			strings.Repeat("─", colNameWidth),
-			strings.Repeat("─", colInstanceWidth),
-			strings.Repeat("─", colHostWidth),
-			strings.Repeat("─", colStateWidth),
-			strings.Repeat("─", colTypeWidth),
-			strings.Repeat("─", colPublicIPWidth),
-			strings.Repeat("─", colLaunchTimeWidth))
-
-		// Print header row
-		fmt.Printf("│%s%s%s│%s%s%s│%s%s%s│%s%s%s│%s%s%s│%s%s%s│%s%s%s│\n",
-			bold, truncate("Name", colNameWidth), reset,
-			bold, truncate("Instance ID", colInstanceWidth), reset,
-			bold, truncate("Host", colHostWidth), reset,
-			bold, truncate("State", colStateWidth), reset,
-			bold, truncate("Type", colTypeWidth), reset,
-			bold, truncate("Public IP", colPublicIPWidth), reset,
-			bold, truncate("Launch Time", colLaunchTimeWidth), reset)
-
-		// Print separator between header and data
-		fmt.Printf("├%s┼%s┼%s┼%s┼%s┼%s┼%s┤\n",
-			strings.Repeat("─", colNameWidth),
-			strings.Repeat("─", colInstanceWidth),
-			strings.Repeat("─", colHostWidth),
-			strings.Repeat("─", colStateWidth),
-			strings.Repeat("─", colTypeWidth),
-			strings.Repeat("─", colPublicIPWidth),
-			strings.Repeat("─", colLaunchTimeWidth))
-
-		// Print data rows
-		for i := range len(instanceList) {
-			name := instanceList[i][0]["Name"]
-			if name == "" {
-				name = "(no name)"
-			}
-
-			instanceID := instanceList[i][0]["Instance"]
-			host := instanceList[i][0]["Host"]
-			if host == "" {
-				host = "(no host)"
-			}
-
-			state := instanceList[i][0]["State"]
-			if state == "" {
-				state = "(unknown)"
-			}
-
-			instanceType := instanceList[i][0]["Type"]
-			if instanceType == "" {
-				instanceType = "(unknown)"
-			}
-
-			publicIP := instanceList[i][0]["PublicIP"]
-			if publicIP == "" {
-				publicIP = "(none)"
-			}
-
-			launchTime := formatLaunchTime(instanceList[i][0]["LaunchTime"])
-
-			fmt.Printf("│%s│%s│%s│%s│%s│%s│%s│\n",
-				truncate(name, colNameWidth),
-				truncate(instanceID, colInstanceWidth),
-				truncate(host, colHostWidth),
-				truncate(state, colStateWidth),
-				truncate(instanceType, colTypeWidth),
-				truncate(publicIP, colPublicIPWidth),
-				truncate(launchTime, colLaunchTimeWidth))
-		}
-
-		// Print bottom border
-		fmt.Printf("└%s┴%s┴%s┴%s┴%s┴%s┴%s┘\n",
-			strings.Repeat("─", colNameWidth),
-			strings.Repeat("─", colInstanceWidth),
-			strings.Repeat("─", colHostWidth),
-			strings.Repeat("─", colStateWidth),
-			strings.Repeat("─", colTypeWidth),
-			strings.Repeat("─", colPublicIPWidth),
-			strings.Repeat("─", colLaunchTimeWidth))
-	}
-
+	printEC2InstanceTable(instances, false)
 	fmt.Println()
 
 	return nil
@@ -469,109 +177,20 @@ func listInstances(args []string, config *Configuration) error {
 
 	sort.Strings(profileNames)
 
-	// Calculate maximum column widths from all instances
-	maxNameWidth := len("Name") // Start with header width
-	maxINstanceWidth := len("Instance ID")
-	maxHostWidth := len("Host")
+	rowsByProfile := make(map[string][][]string, len(profileGroups))
 
-	// Iterate through all instances to find maximum widths
-	for _, instances := range profileGroups {
+	for profileName, instances := range profileGroups {
 		for _, row := range instances {
-			// Calculate name width (including "*" for default)
 			name := row.InstanceName
-
 			if row.IsDefault {
 				name = "*" + name
 			}
 
-			if len(name) > maxNameWidth {
-				maxNameWidth = len(name)
-			}
-
-			// Calculate instance ID width
-			if len(row.Instance.ID) > maxINstanceWidth {
-				maxINstanceWidth = len(row.Instance.ID)
-			}
-
-			// Calculate host width
-			if len(row.Instance.Host) > maxHostWidth {
-				maxHostWidth = len(row.Instance.Host)
-			}
+			rowsByProfile[profileName] = append(rowsByProfile[profileName], []string{name, row.Instance.ID, row.Instance.Host})
 		}
 	}
 
-	// Add 2 characters padding for readability
-	const padding = 2
-	colNameWidth := maxNameWidth + padding
-	colInstanceWidth := maxINstanceWidth + padding
-	colHostWidth := maxHostWidth + padding
-
-	// Helper function to truncate string to width
-	truncate := func(s string, width int) string {
-		if len(s) > width {
-			return s[:width-3] + "..."
-		}
-
-		return s + strings.Repeat(" ", width-len(s))
-	}
-
-	// ANSI escape codes for bold
-	bold := "\033[1m"
-	reset := "\033[0m"
-
-	fmt.Println()
-
-	// Display each profile group
-	for i, profileName := range profileNames {
-		instances := profileGroups[profileName]
-
-		// Print profile header
-		if i > 0 {
-			fmt.Println()
-		}
-
-		fmt.Printf("%sProfile: %s%s\n", bold, profileName, reset)
-
-		// Print top border
-		fmt.Printf("┌%s┬%s┬%s┐\n",
-			strings.Repeat("─", colNameWidth),
-			strings.Repeat("─", colInstanceWidth),
-			strings.Repeat("─", colHostWidth))
-
-		// Print header row
-		fmt.Printf("│%s%s%s│%s%s%s│%s%s%s│\n",
-			bold, truncate("Name", colNameWidth), reset,
-			bold, truncate("Instance ID", colInstanceWidth), reset,
-			bold, truncate("Host", colHostWidth), reset)
-
-		// Print separator between header and data
-		fmt.Printf("├%s┼%s┼%s┤\n",
-			strings.Repeat("─", colNameWidth),
-			strings.Repeat("─", colInstanceWidth),
-			strings.Repeat("─", colHostWidth))
-
-		// Print data rows
-		for _, row := range instances {
-			name := row.InstanceName
-
-			if row.IsDefault {
-				name = "*" + name
-			}
-
-			fmt.Printf("│%s│%s│%s│\n",
-				truncate(name, colNameWidth),
-				truncate(row.Instance.ID, colInstanceWidth),
-				truncate(row.Instance.Host, colHostWidth))
-		}
-
-		// Print bottom border
-		fmt.Printf("└%s┴%s┴%s┘\n",
-			strings.Repeat("─", colNameWidth),
-			strings.Repeat("─", colInstanceWidth),
-			strings.Repeat("─", colHostWidth))
-	}
-
-	fmt.Println()
+	printProfileTables([]string{"Name", "Instance ID", "Host"}, profileNames, rowsByProfile)
 
 	return nil
 }
@@ -599,13 +218,8 @@ func addInstance(args []string, config *Configuration) error {
 		return err
 	}
 
-	// Ensure that we're logged in before running the command
-	if !isLoggedIn(currentProfile) {
-		loginArgs := []string{"--profile", currentProfile}
-
-		if err := login(loginArgs, config); err != nil {
-			return err
-		}
+	if err := ensureLoggedIn(currentProfile, config); err != nil {
+		return err
 	}
 
 	profileInfo := config.Profiles[currentProfile]
@@ -615,21 +229,9 @@ func addInstance(args []string, config *Configuration) error {
 	}
 
 	// Get filter text
-	var filter string
-	if *filterFlag != "" {
-		filter = *filterFlag
-	} else if *filterShort != "" {
-		filter = *filterShort
-	} else {
-		// Prompt user for filter text
-		filterInput, err := askForLine("Enter filter text: ")
-		if err != nil {
-			return err
-		}
-		filter = strings.TrimSpace(filterInput)
-		if filter == "" {
-			return fmt.Errorf("filter text cannot be empty")
-		}
+	filter, err := resolveFilter(*filterFlag, *filterShort, "", "Enter filter text: ", false)
+	if err != nil {
+		return err
 	}
 
 	// Query EC2 instances
@@ -643,208 +245,12 @@ func addInstance(args []string, config *Configuration) error {
 		return fmt.Errorf("no EC2 instances found matching filter '%s'", filter)
 	}
 
-	// Display instances in a formatted table
 	fmt.Println("\nAvailable EC2 instances:")
+	printEC2InstanceTable(instances, true)
 
-	// Calculate maximum column widths
-	maxNumWidth := len("#")
-	maxNameWidth := len("Name")
-	maxInstanceWidth := len("Instance ID")
-	maxHostWidth := len("Host")
-	maxStateWidth := len("State")
-	maxTypeWidth := len("Type")
-	maxPublicIPWidth := len("Public IP")
-	maxLaunchTimeWidth := len("Launch Time")
-
-	for i, inst := range instances {
-		// Number width (for selection)
-		numStr := strconv.Itoa(i + 1)
-		if len(numStr) > maxNumWidth {
-			maxNumWidth = len(numStr)
-		}
-
-		name := inst.Name
-		if name == "" {
-			name = "(no name)"
-		}
-
-		if len(name) > maxNameWidth {
-			maxNameWidth = len(name)
-		}
-
-		if len(inst.Instance) > maxInstanceWidth {
-			maxInstanceWidth = len(inst.Instance)
-		}
-
-		host := inst.Host
-		if host == "" {
-			host = "(no host)"
-		}
-
-		if len(host) > maxHostWidth {
-			maxHostWidth = len(host)
-		}
-
-		state := inst.State
-		if state == "" {
-			state = "(unknown)"
-		}
-
-		if len(state) > maxStateWidth {
-			maxStateWidth = len(state)
-		}
-
-		instanceType := inst.InstanceType
-		if instanceType == "" {
-			instanceType = "(unknown)"
-		}
-
-		if len(instanceType) > maxTypeWidth {
-			maxTypeWidth = len(instanceType)
-		}
-
-		publicIP := inst.PublicIP
-		if publicIP == "" {
-			publicIP = "(none)"
-		}
-
-		if len(publicIP) > maxPublicIPWidth {
-			maxPublicIPWidth = len(publicIP)
-		}
-
-		launchTime := formatLaunchTime(inst.LaunchTime)
-		if len(launchTime) > maxLaunchTimeWidth {
-			maxLaunchTimeWidth = len(launchTime)
-		}
-	}
-
-	// Add 2 characters padding for readability
-	const padding = 2
-	colNumWidth := maxNumWidth + padding
-	colNameWidth := maxNameWidth + padding
-	colInstanceWidth := maxInstanceWidth + padding
-	colHostWidth := maxHostWidth + padding
-	colStateWidth := maxStateWidth + padding
-	colTypeWidth := maxTypeWidth + padding
-	colPublicIPWidth := maxPublicIPWidth + padding
-	colLaunchTimeWidth := maxLaunchTimeWidth + padding
-
-	// Helper function to truncate string to width
-	truncate := func(s string, width int) string {
-		if len(s) > width {
-			return s[:width-3] + "..."
-		}
-
-		return s + strings.Repeat(" ", width-len(s))
-	}
-
-	// Helper function to format integer to string with padding
-	formatInt := func(n int, width int) string {
-		s := strconv.Itoa(n)
-
-		if len(s) > width {
-			return s[:width-3] + "..."
-		}
-
-		return s + strings.Repeat(" ", width-len(s))
-	}
-
-	// ANSI escape codes for bold
-	bold := "\033[1m"
-	reset := "\033[0m"
-
-	// Print top border
-	fmt.Printf("┌%s┬%s┬%s┬%s┬%s┬%s┬%s┬%s┐\n",
-		strings.Repeat("─", colNumWidth),
-		strings.Repeat("─", colNameWidth),
-		strings.Repeat("─", colInstanceWidth),
-		strings.Repeat("─", colHostWidth),
-		strings.Repeat("─", colStateWidth),
-		strings.Repeat("─", colTypeWidth),
-		strings.Repeat("─", colPublicIPWidth),
-		strings.Repeat("─", colLaunchTimeWidth))
-
-	// Print header row
-	fmt.Printf("│%s%s%s│%s%s%s│%s%s%s│%s%s%s│%s%s%s│%s%s%s│%s%s%s│%s%s%s│\n",
-		bold, truncate("#", colNumWidth), reset,
-		bold, truncate("Name", colNameWidth), reset,
-		bold, truncate("Instance ID", colInstanceWidth), reset,
-		bold, truncate("Host", colHostWidth), reset,
-		bold, truncate("State", colStateWidth), reset,
-		bold, truncate("Type", colTypeWidth), reset,
-		bold, truncate("Public IP", colPublicIPWidth), reset,
-		bold, truncate("Launch Time", colLaunchTimeWidth), reset)
-
-	// Print separator between header and data
-	fmt.Printf("├%s┼%s┼%s┼%s┼%s┼%s┼%s┼%s┤\n",
-		strings.Repeat("─", colNumWidth),
-		strings.Repeat("─", colNameWidth),
-		strings.Repeat("─", colInstanceWidth),
-		strings.Repeat("─", colHostWidth),
-		strings.Repeat("─", colStateWidth),
-		strings.Repeat("─", colTypeWidth),
-		strings.Repeat("─", colPublicIPWidth),
-		strings.Repeat("─", colLaunchTimeWidth))
-
-	// Print data rows
-	for i, inst := range instances {
-		name := inst.Name
-		if name == "" {
-			name = "(no name)"
-		}
-
-		host := inst.Host
-		if host == "" {
-			host = "(no host)"
-		}
-
-		state := inst.State
-		if state == "" {
-			state = "(unknown)"
-		}
-
-		instanceType := inst.InstanceType
-		if instanceType == "" {
-			instanceType = "(unknown)"
-		}
-
-		publicIP := inst.PublicIP
-		if publicIP == "" {
-			publicIP = "(none)"
-		}
-
-		launchTime := formatLaunchTime(inst.LaunchTime)
-
-		fmt.Printf("│%s│%s│%s│%s│%s│%s│%s│%s│\n",
-			formatInt(i+1, colNumWidth),
-			truncate(name, colNameWidth),
-			truncate(inst.Instance, colInstanceWidth),
-			truncate(host, colHostWidth),
-			truncate(state, colStateWidth),
-			truncate(instanceType, colTypeWidth),
-			truncate(publicIP, colPublicIPWidth),
-			truncate(launchTime, colLaunchTimeWidth))
-	}
-
-	// Print bottom border
-	fmt.Printf("└%s┴%s┴%s┴%s┴%s┴%s┴%s┴%s┘\n",
-		strings.Repeat("─", colNumWidth),
-		strings.Repeat("─", colNameWidth),
-		strings.Repeat("─", colInstanceWidth),
-		strings.Repeat("─", colHostWidth),
-		strings.Repeat("─", colStateWidth),
-		strings.Repeat("─", colTypeWidth),
-		strings.Repeat("─", colPublicIPWidth),
-		strings.Repeat("─", colLaunchTimeWidth))
-
-	instSelection, err := askForLine("\nSelect instance number: ")
+	instIndex, err := askForNumber("\nSelect instance number: ", 1, len(instances))
 	if err != nil {
 		return err
-	}
-	instIndex, err := strconv.Atoi(strings.TrimSpace(instSelection))
-
-	if err != nil || instIndex < 1 || instIndex > len(instances) {
-		return fmt.Errorf("invalid selection")
 	}
 
 	selectedInstance := instances[instIndex-1]
@@ -877,12 +283,7 @@ func addInstance(args []string, config *Configuration) error {
 		return fmt.Errorf("instance '%s' already exists in profile '%s'", targetInstanceName, currentProfile)
 	}
 
-	// Get host (private IP)
-	host := selectedInstance.Host
-	if host == "" {
-		// Fallback to instance ID if no private IP available
-		host = selectedInstance.Instance
-	}
+	host := selectedInstance.ConnectHost()
 
 	// Create instance configuration
 	newInstance := Instance{
@@ -905,7 +306,7 @@ func addInstance(args []string, config *Configuration) error {
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 func updateInstance(args []string, config *Configuration) error {
-	flagTokens, positionals := partitionUpdateSubcommandArgs(args)
+	flagTokens, positionals := partitionFlagArgs(args)
 
 	flagSet := flag.NewFlagSet("instances update", flag.ContinueOnError)
 	profile := flagSet.String("profile", "", "--profile <aws cli profile>")
@@ -938,31 +339,9 @@ func updateInstance(args []string, config *Configuration) error {
 		}
 	}
 
-	profileExplicit := *profile != "" || *profileShort != ""
-
-	var currentProfile string
-	var err error
-
-	if profileExplicit {
-		currentProfile, err = ensureProfile(config, profile, profileShort)
-		if err != nil {
-			return err
-		}
-	} else {
-		matches := findInstancesByNameAcrossProfiles(config, targetInstanceName)
-		switch len(matches) {
-		case 0:
-			return fmt.Errorf("no configured instance named '%s' in any profile", targetInstanceName)
-		case 1:
-			currentProfile = matches[0].ProfileKey
-		default:
-			chosen, err := promptChooseAmongInstanceMatches(matches)
-			if err != nil {
-				return err
-			}
-
-			currentProfile = chosen.ProfileKey
-		}
+	currentProfile, err := resolveProfileForName(config, profile, profileShort, "instance", targetInstanceName, instanceProfileMatches(config, targetInstanceName))
+	if err != nil {
+		return err
 	}
 
 	if config.Profiles == nil {
@@ -977,12 +356,8 @@ func updateInstance(args []string, config *Configuration) error {
 		}
 	}
 
-	// Ensure that we're logged in before running the command
-	if !isLoggedIn(currentProfile) {
-		loginArgs := []string{"--profile", currentProfile}
-		if err := login(loginArgs, config); err != nil {
-			return err
-		}
+	if err := ensureLoggedIn(currentProfile, config); err != nil {
+		return err
 	}
 
 	profileInfo := config.Profiles[currentProfile]
@@ -995,22 +370,9 @@ func updateInstance(args []string, config *Configuration) error {
 		return fmt.Errorf("instance '%s' not found in profile '%s'", targetInstanceName, currentProfile)
 	}
 
-	var filter string
-	if *filterFlag != "" {
-		filter = *filterFlag
-	} else if *filterShort != "" {
-		filter = *filterShort
-	} else if existingInstance.Filter != "" {
-		filter = existingInstance.Filter
-	} else {
-		filterInput, err := askForLine("Enter instance filter string: ")
-		if err != nil {
-			return err
-		}
-		filter = strings.TrimSpace(filterInput)
-		if filter == "" {
-			return fmt.Errorf("filter text cannot be empty")
-		}
+	filter, err := resolveFilter(*filterFlag, *filterShort, existingInstance.Filter, "Enter instance filter string: ", false)
+	if err != nil {
+		return err
 	}
 
 	fmt.Println("\nQuerying EC2 instances...")
@@ -1023,198 +385,8 @@ func updateInstance(args []string, config *Configuration) error {
 		return fmt.Errorf("no EC2 instances found matching filter '%s'", filter)
 	}
 
-	// Display instances in a formatted table
 	fmt.Println("\nAvailable EC2 instances:")
-
-	// Calculate maximum column widths
-	maxNumWidth := len("#")
-	maxNameWidth := len("Name")
-	maxInstanceWidth := len("Instance ID")
-	maxHostWidth := len("Host")
-	maxStateWidth := len("State")
-	maxTypeWidth := len("Type")
-	maxPublicIPWidth := len("Public IP")
-	maxLaunchTimeWidth := len("Launch Time")
-
-	for i, inst := range instances {
-		// Number width (for selection)
-		numStr := strconv.Itoa(i + 1)
-		if len(numStr) > maxNumWidth {
-			maxNumWidth = len(numStr)
-		}
-
-		name := inst.Name
-		if name == "" {
-			name = "(no name)"
-		}
-
-		if len(name) > maxNameWidth {
-			maxNameWidth = len(name)
-		}
-
-		if len(inst.Instance) > maxInstanceWidth {
-			maxInstanceWidth = len(inst.Instance)
-		}
-
-		host := inst.Host
-		if host == "" {
-			host = "(no host)"
-		}
-
-		if len(host) > maxHostWidth {
-			maxHostWidth = len(host)
-		}
-
-		state := inst.State
-		if state == "" {
-			state = "(unknown)"
-		}
-
-		if len(state) > maxStateWidth {
-			maxStateWidth = len(state)
-		}
-
-		instanceType := inst.InstanceType
-		if instanceType == "" {
-			instanceType = "(unknown)"
-		}
-
-		if len(instanceType) > maxTypeWidth {
-			maxTypeWidth = len(instanceType)
-		}
-
-		publicIP := inst.PublicIP
-		if publicIP == "" {
-			publicIP = "(none)"
-		}
-
-		if len(publicIP) > maxPublicIPWidth {
-			maxPublicIPWidth = len(publicIP)
-		}
-
-		launchTime := formatLaunchTime(inst.LaunchTime)
-		if len(launchTime) > maxLaunchTimeWidth {
-			maxLaunchTimeWidth = len(launchTime)
-		}
-	}
-
-	// Add 2 characters padding for readability
-	const padding = 2
-	colNumWidth := maxNumWidth + padding
-	colNameWidth := maxNameWidth + padding
-	colInstanceWidth := maxInstanceWidth + padding
-	colHostWidth := maxHostWidth + padding
-	colStateWidth := maxStateWidth + padding
-	colTypeWidth := maxTypeWidth + padding
-	colPublicIPWidth := maxPublicIPWidth + padding
-	colLaunchTimeWidth := maxLaunchTimeWidth + padding
-
-	// Helper function to truncate string to width
-	truncate := func(s string, width int) string {
-		if len(s) > width {
-			return s[:width-3] + "..."
-		}
-
-		return s + strings.Repeat(" ", width-len(s))
-	}
-
-	// Helper function to format integer to string with padding
-	formatInt := func(n int, width int) string {
-		s := strconv.Itoa(n)
-		if len(s) > width {
-			return s[:width-3] + "..."
-		}
-
-		return s + strings.Repeat(" ", width-len(s))
-	}
-
-	// ANSI escape codes for bold
-	bold := "\033[1m"
-	reset := "\033[0m"
-
-	// Print top border
-	fmt.Printf("┌%s┬%s┬%s┬%s┬%s┬%s┬%s┬%s┐\n",
-		strings.Repeat("─", colNumWidth),
-		strings.Repeat("─", colNameWidth),
-		strings.Repeat("─", colInstanceWidth),
-		strings.Repeat("─", colHostWidth),
-		strings.Repeat("─", colStateWidth),
-		strings.Repeat("─", colTypeWidth),
-		strings.Repeat("─", colPublicIPWidth),
-		strings.Repeat("─", colLaunchTimeWidth))
-
-	// Print header row
-	fmt.Printf("│%s%s%s│%s%s%s│%s%s%s│%s%s%s│%s%s%s│%s%s%s│%s%s%s│%s%s%s│\n",
-		bold, truncate("#", colNumWidth), reset,
-		bold, truncate("Name", colNameWidth), reset,
-		bold, truncate("Instance ID", colInstanceWidth), reset,
-		bold, truncate("Host", colHostWidth), reset,
-		bold, truncate("State", colStateWidth), reset,
-		bold, truncate("Type", colTypeWidth), reset,
-		bold, truncate("Public IP", colPublicIPWidth), reset,
-		bold, truncate("Launch Time", colLaunchTimeWidth), reset)
-
-	// Print separator between header and data
-	fmt.Printf("├%s┼%s┼%s┼%s┼%s┼%s┼%s┼%s┤\n",
-		strings.Repeat("─", colNumWidth),
-		strings.Repeat("─", colNameWidth),
-		strings.Repeat("─", colInstanceWidth),
-		strings.Repeat("─", colHostWidth),
-		strings.Repeat("─", colStateWidth),
-		strings.Repeat("─", colTypeWidth),
-		strings.Repeat("─", colPublicIPWidth),
-		strings.Repeat("─", colLaunchTimeWidth))
-
-	// Print data rows
-	for i, inst := range instances {
-		name := inst.Name
-		if name == "" {
-			name = "(no name)"
-		}
-
-		host := inst.Host
-		if host == "" {
-			host = "(no host)"
-		}
-
-		state := inst.State
-		if state == "" {
-			state = "(unknown)"
-		}
-
-		instanceType := inst.InstanceType
-		if instanceType == "" {
-			instanceType = "(unknown)"
-		}
-
-		publicIP := inst.PublicIP
-		if publicIP == "" {
-			publicIP = "(none)"
-		}
-
-		launchTime := formatLaunchTime(inst.LaunchTime)
-
-		fmt.Printf("│%s│%s│%s│%s│%s│%s│%s│%s│\n",
-			formatInt(i+1, colNumWidth),
-			truncate(name, colNameWidth),
-			truncate(inst.Instance, colInstanceWidth),
-			truncate(host, colHostWidth),
-			truncate(state, colStateWidth),
-			truncate(instanceType, colTypeWidth),
-			truncate(publicIP, colPublicIPWidth),
-			truncate(launchTime, colLaunchTimeWidth))
-	}
-
-	// Print bottom border
-	fmt.Printf("└%s┴%s┴%s┴%s┴%s┴%s┴%s┴%s┘\n",
-		strings.Repeat("─", colNumWidth),
-		strings.Repeat("─", colNameWidth),
-		strings.Repeat("─", colInstanceWidth),
-		strings.Repeat("─", colHostWidth),
-		strings.Repeat("─", colStateWidth),
-		strings.Repeat("─", colTypeWidth),
-		strings.Repeat("─", colPublicIPWidth),
-		strings.Repeat("─", colLaunchTimeWidth))
+	printEC2InstanceTable(instances, true)
 
 	var selectedInstance EC2Instance
 
@@ -1223,14 +395,9 @@ func updateInstance(args []string, config *Configuration) error {
 		selectedInstance = instances[0]
 		fmt.Printf("\nAutomatically selected instance '%s' (ID: %s) since it's the only result.\n", selectedInstance.Name, selectedInstance.Instance)
 	} else {
-		instSelection, err := askForLine("\nSelect instance number: ")
+		instIndex, err := askForNumber("\nSelect instance number: ", 1, len(instances))
 		if err != nil {
 			return err
-		}
-		instIndex, err := strconv.Atoi(strings.TrimSpace(instSelection))
-
-		if err != nil || instIndex < 1 || instIndex > len(instances) {
-			return fmt.Errorf("invalid selection")
 		}
 
 		selectedInstance = instances[instIndex-1]
@@ -1240,12 +407,8 @@ func updateInstance(args []string, config *Configuration) error {
 		Name:    targetInstanceName,
 		ID:      selectedInstance.Instance,
 		Profile: currentProfile,
-		Host:    selectedInstance.Host,
+		Host:    selectedInstance.ConnectHost(),
 		Filter:  filter,
-	}
-
-	if updatedInstance.Host == "" {
-		updatedInstance.Host = selectedInstance.Instance
 	}
 
 	profileInfo.Instances[targetInstanceName] = updatedInstance
@@ -1394,30 +557,9 @@ func renameInstance(args []string, config *Configuration) error {
 		return fmt.Errorf("new name is the same as the current name")
 	}
 
-	profileExplicit := *profile != "" || *profileShort != ""
-
-	var currentProfile string
-	var err error
-
-	if profileExplicit {
-		currentProfile, err = ensureProfile(config, profile, profileShort)
-		if err != nil {
-			return err
-		}
-	} else {
-		matches := findInstancesByNameAcrossProfiles(config, oldName)
-		switch len(matches) {
-		case 0:
-			return fmt.Errorf("no configured instance named '%s' in any profile", oldName)
-		case 1:
-			currentProfile = matches[0].ProfileKey
-		default:
-			chosen, err := promptChooseAmongInstanceMatches(matches)
-			if err != nil {
-				return err
-			}
-			currentProfile = chosen.ProfileKey
-		}
+	currentProfile, err := resolveProfileForName(config, profile, profileShort, "instance", oldName, instanceProfileMatches(config, oldName))
+	if err != nil {
+		return err
 	}
 
 	profileInfo, ok := config.Profiles[currentProfile]
@@ -1452,98 +594,6 @@ func renameInstance(args []string, config *Configuration) error {
 	fmt.Printf("\nInstance '%s' renamed to '%s' in profile '%s'.\n", oldName, newName, currentProfile)
 
 	return nil
-}
-
-// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-// partitionUpdateSubcommandArgs splits argv so profile/filter flags work when placed after the
-// positional instance or bastion name (Go's flag package stops at the first non-flag argument).
-func partitionUpdateSubcommandArgs(args []string) (forFlagSet []string, positionals []string) {
-	i := 0
-	for i < len(args) {
-		a := args[i]
-		switch a {
-		case "-p", "--profile":
-			forFlagSet = append(forFlagSet, a)
-			i++
-			if i < len(args) {
-				forFlagSet = append(forFlagSet, args[i])
-				i++
-			}
-		case "-f", "--filter":
-			forFlagSet = append(forFlagSet, a)
-			i++
-			if i < len(args) {
-				forFlagSet = append(forFlagSet, args[i])
-				i++
-			}
-		default:
-			if strings.HasPrefix(a, "-") {
-				forFlagSet = append(forFlagSet, a)
-				i++
-			} else {
-				positionals = append(positionals, a)
-				i++
-			}
-		}
-	}
-
-	return forFlagSet, positionals
-}
-
-type instanceByNameMatch struct {
-	ProfileKey   string
-	InstanceName string
-	Instance     Instance
-}
-
-func findInstancesByNameAcrossProfiles(config *Configuration, name string) []instanceByNameMatch {
-	var out []instanceByNameMatch
-	if config.Profiles == nil {
-		return out
-	}
-
-	for pk, prof := range config.Profiles {
-		if prof.Instances == nil {
-			continue
-		}
-
-		if inst, ok := prof.Instances[name]; ok {
-			out = append(out, instanceByNameMatch{
-				ProfileKey:   pk,
-				InstanceName: name,
-				Instance:     inst,
-			})
-		}
-	}
-
-	return out
-}
-
-func promptChooseAmongInstanceMatches(matches []instanceByNameMatch) (instanceByNameMatch, error) {
-	if len(matches) == 0 {
-		return instanceByNameMatch{}, fmt.Errorf("no matches")
-	}
-
-	if len(matches) == 1 {
-		return matches[0], nil
-	}
-
-	fmt.Println("Multiple configured instances match this name:")
-	for i, m := range matches {
-		fmt.Printf("  %d. profile=%s  id=%s  host=%s\n", i+1, m.ProfileKey, m.Instance.ID, m.Instance.Host)
-	}
-
-	line, err := askForLine("Select number: ")
-	if err != nil {
-		return instanceByNameMatch{}, err
-	}
-
-	idx, err := strconv.Atoi(strings.TrimSpace(line))
-	if err != nil || idx < 1 || idx > len(matches) {
-		return instanceByNameMatch{}, fmt.Errorf("invalid selection")
-	}
-
-	return matches[idx-1], nil
 }
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

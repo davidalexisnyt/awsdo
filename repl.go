@@ -480,7 +480,11 @@ func startREPL(configFile string, config *Configuration) {
 
 	var env commandEnv
 	env = commandEnv{
-		showDocs: func() { startDocsServerBackground(ctx) },
+		showDocs: func() error {
+			startDocsServerBackground(ctx)
+			return nil
+		},
+		stopDocs: stopDocsServerCommand,
 		runHistory: func(command string, args []string) {
 			executeREPLCommand(env, command, args, config)
 		},

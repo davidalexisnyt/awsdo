@@ -2,7 +2,15 @@ awsdo docs - Display the full documentation
 
 USAGE:
     awsdo docs
+    awsdo docs stop
 
 DESCRIPTION:
     Displays the complete application documentation in your default browser.
+
+    From the command line the documentation server runs in the foreground;
+    press Ctrl+C to stop it.
+
+    In the REPL the server runs in the background so you can keep working.
+    Use 'docs stop' to shut it down; it also stops when you exit the REPL.
+    Running 'docs' again while it is running does not start a second server.
 

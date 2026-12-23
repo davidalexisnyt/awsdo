@@ -33,7 +33,13 @@ var readOnlyCommands = map[string]struct{}{
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 func main() {
-	configFile, err := configFilePath()
+	customConfigPath, cliArgs, err := parseGlobalFlags(os.Args[1:])
+	if err != nil {
+		fmt.Println(err.Error())
+		os.Exit(1)
+	}
+
+	configFile, err := resolveConfigFile(customConfigPath)
 	if err != nil {
 		fmt.Println(err.Error())
 		os.Exit(1)
@@ -46,13 +52,13 @@ func main() {
 	}
 
 	// Default to launching the REPL if no command is provided
-	if len(os.Args) < 2 {
+	if len(cliArgs) < 1 {
 		startREPL(configFile, &config)
 		return
 	}
 
-	command := strings.ToLower(os.Args[1])
-	args := os.Args[2:]
+	command := strings.ToLower(cliArgs[0])
+	args := cliArgs[1:]
 
 	switch command {
 	case "repl":
@@ -65,7 +71,8 @@ func main() {
 		env := commandEnv{
 			prefix:     "awsdo ",
 			showDocs:   showDocs,
-			runHistory: runHistoryEntryInCLI,
+			stopDocs:   stopForegroundDocs,
+			runHistory: runHistoryEntryInCLI(customConfigPath),
 		}
 		err = dispatchCommand(env, command, args, &config)
 	}
@@ -79,7 +86,14 @@ func main() {
 		return
 	}
 
-	_ = appendHistory(historyFilePath(), strings.Join(os.Args[1:], " "), historyLimit(&config))
+	_ = appendHistory(historyFilePath(), strings.Join(cliArgs, " "), historyLimit(&config))
 
 	saveConfiguration(configFile, &config)
+}
+
+// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+// stopForegroundDocs explains why "docs stop" does nothing from the command line: there the server
+// runs in the foreground of its own process, so the user stops it there.
+func stopForegroundDocs() error {
+	return fmt.Errorf("no documentation server to stop: 'awsdo docs' serves in the foreground, so press Ctrl+C in that terminal (or use 'docs stop' in the REPL)")
 }

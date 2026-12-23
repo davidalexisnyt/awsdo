@@ -8,7 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
-	"sync/atomic"
+	"sync"
 	"time"
 )
 
@@ -73,115 +73,168 @@ var docsHTML string
 var docsCSS string
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-func showDocs() {
-	fmt.Println()
-
-	// Create HTTP handler
-	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/styles.css" {
-			w.Header().Set("Content-Type", "text/css")
-			fmt.Fprint(w, docsCSS)
-		} else {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			fmt.Fprint(w, docsHTML)
-		}
-	})
-
-	// Start server on localhost
-	port, err := findAvailableLocalPort(8080)
-	if err != nil {
-		fmt.Printf("Error finding available local port: %v\n", err)
-		os.Exit(1)
-	}
-
-	url := fmt.Sprintf("http://localhost:%d", port)
-
-	fmt.Printf("Starting documentation server on http://localhost:%d...\n", port)
-	fmt.Println("Press Ctrl+C to stop the documentation server.")
-
-	// Set up signal handling for graceful shutdown
-	sigChan := make(chan os.Signal, 1)
-	setupSignalHandler(sigChan)
-
-	// Open browser
-	go openBrowser(url)
-
-	// Start HTTP server in a goroutine
-	server := &http.Server{Addr: fmt.Sprintf(":%d", port)}
-	go func() {
-		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			fmt.Printf("Error starting documentation server: %v\n", err)
-			os.Exit(1)
-		}
-	}()
-
-	// Wait for interrupt signal
-	<-sigChan
-	fmt.Println("\nShutting down documentation server...")
-
-	// Gracefully shutdown the server
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := server.Shutdown(ctx); err != nil {
-		fmt.Printf("Documentation server shutdown error: %v\n", err)
-	}
-}
-
-// docsServerActive tracks whether a docs server is currently running in the REPL.
-var docsServerActive atomic.Bool
-
-// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-// startDocsServerBackground starts the documentation HTTP server in the background and opens the
-// browser, then returns immediately so the REPL can continue. The server is shut down when ctx
-// is cancelled (i.e. when the REPL exits). If a server is already running, a message is printed
-// and no new server is started.
-func startDocsServerBackground(ctx context.Context) {
-	if docsServerActive.Load() {
-		fmt.Println("Documentation server is already running.")
-		return
-	}
-
+// newDocsServer builds an HTTP server for the embedded documentation on the first free port from
+// 8080 up, and returns it with its URL. The caller starts it.
+func newDocsServer() (*http.Server, string, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/styles.css" {
 			w.Header().Set("Content-Type", "text/css")
 			fmt.Fprint(w, docsCSS)
-		} else {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			fmt.Fprint(w, docsHTML)
+			return
 		}
+
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, docsHTML)
 	})
 
 	port, err := findAvailableLocalPort(8080)
 	if err != nil {
-		fmt.Printf("Error finding available local port: %v\n", err)
+		return nil, "", fmt.Errorf("error finding available local port: %v", err)
+	}
+
+	server := &http.Server{Addr: fmt.Sprintf(":%d", port), Handler: mux}
+
+	return server, fmt.Sprintf("http://localhost:%d", port), nil
+}
+
+// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+// showDocs serves the documentation in the foreground until the user interrupts it.
+func showDocs() error {
+	server, url, err := newDocsServer()
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("\nStarting documentation server on %s...\n", url)
+	fmt.Println("Press Ctrl+C to stop the documentation server.")
+
+	sigChan := make(chan os.Signal, 1)
+	setupSignalHandler(sigChan)
+
+	serveErrors := make(chan error, 1)
+	go func() {
+		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			serveErrors <- err
+		}
+	}()
+
+	go openBrowser(url)
+
+	select {
+	case err := <-serveErrors:
+		return fmt.Errorf("error starting documentation server: %v", err)
+	case <-sigChan:
+	}
+
+	fmt.Println("\nShutting down documentation server...")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if err := server.Shutdown(ctx); err != nil {
+		fmt.Printf("Documentation server shutdown error: %v\n", err)
+	}
+
+	return nil
+}
+
+// backgroundDocsServer is the documentation server started by the REPL, if any.
+var backgroundDocsServer struct {
+	sync.Mutex
+	server  *http.Server
+	stopped chan struct{}
+}
+
+// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+// trackDocsServer records server as the running background server. It returns nil when one is
+// already running.
+func trackDocsServer(server *http.Server) chan struct{} {
+	backgroundDocsServer.Lock()
+	defer backgroundDocsServer.Unlock()
+
+	if backgroundDocsServer.server != nil {
+		return nil
+	}
+
+	backgroundDocsServer.server = server
+	backgroundDocsServer.stopped = make(chan struct{})
+
+	return backgroundDocsServer.stopped
+}
+
+// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+// stopDocsServer shuts down the background documentation server. It reports whether one was running.
+func stopDocsServer() bool {
+	backgroundDocsServer.Lock()
+	server, stopped := backgroundDocsServer.server, backgroundDocsServer.stopped
+	backgroundDocsServer.server, backgroundDocsServer.stopped = nil, nil
+	backgroundDocsServer.Unlock()
+
+	if server == nil {
+		return false
+	}
+
+	close(stopped)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if err := server.Shutdown(ctx); err != nil {
+		fmt.Printf("Documentation server shutdown error: %v\n", err)
+	}
+
+	return true
+}
+
+// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+// stopDocsServerCommand implements "docs stop" in the REPL.
+func stopDocsServerCommand() error {
+	if stopDocsServer() {
+		fmt.Println("Documentation server stopped.")
+	} else {
+		fmt.Println("Documentation server is not running.")
+	}
+
+	return nil
+}
+
+// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+// startDocsServerBackground starts the documentation HTTP server in the background and opens the
+// browser, then returns immediately so the REPL can continue. The server is shut down by
+// "docs stop" or when ctx is cancelled (i.e. when the REPL exits). If a server is already running,
+// a message is printed and no new server is started.
+func startDocsServerBackground(ctx context.Context) {
+	server, url, err := newDocsServer()
+	if err != nil {
+		fmt.Println(err)
 		return
 	}
 
-	url := fmt.Sprintf("http://localhost:%d", port)
-	server := &http.Server{Addr: fmt.Sprintf(":%d", port), Handler: mux}
-
-	docsServerActive.Store(true)
+	stopped := trackDocsServer(server)
+	if stopped == nil {
+		fmt.Println("Documentation server is already running.")
+		return
+	}
 
 	go func() {
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			fmt.Printf("Error starting documentation server: %v\n", err)
+			stopDocsServer()
 		}
 	}()
 
 	go openBrowser(url)
 
 	go func() {
-		<-ctx.Done()
-		ctxShutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := server.Shutdown(ctxShutdown); err != nil {
-			fmt.Printf("Documentation server shutdown error: %v\n", err)
+		select {
+		case <-ctx.Done():
+			stopDocsServer()
+		case <-stopped:
 		}
-		docsServerActive.Store(false)
 	}()
 
-	fmt.Printf("Documentation server started at %s (will stop when REPL exits).\n", url)
+	fmt.Printf("Documentation server started at %s. Run 'docs stop' or exit the REPL to stop it.\n", url)
 }
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

@@ -9,7 +9,8 @@ import (
 type commandEnv struct {
 	// prefix is prepended to command names in messages: "awsdo " for the CLI, "" for the REPL.
 	prefix     string
-	showDocs   func()
+	showDocs   func() error
+	stopDocs   func() error
 	runHistory func(command string, args []string)
 }
 
@@ -109,8 +110,7 @@ func dispatchCommand(env commandEnv, command string, args []string, config *Conf
 	case "history":
 		return historyCommand(args, config, env.runHistory)
 	case "docs":
-		env.showDocs()
-		return nil
+		return runDocsCommand(env, args)
 	case "version":
 		fmt.Println("awsdo version", Version)
 		return nil
@@ -206,4 +206,16 @@ func hasConnectionFlag(args []string) bool {
 	}
 
 	return false
+}
+
+// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+func runDocsCommand(env commandEnv, args []string) error {
+	switch {
+	case len(args) == 0:
+		return env.showDocs()
+	case len(args) == 1 && strings.ToLower(args[0]) == "stop":
+		return env.stopDocs()
+	}
+
+	return fmt.Errorf("Usage: %sdocs [stop]", env.prefix)
 }

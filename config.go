@@ -76,6 +76,15 @@ type EC2Instance struct {
 	LaunchTime   string `json:"LaunchTime"`
 }
 
+// ConnectHost is the address used to reach the instance: its private IP, or its ID when it has none.
+func (i EC2Instance) ConnectHost() string {
+	if i.Host == "" {
+		return i.Instance
+	}
+
+	return i.Host
+}
+
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 // configFilePath returns ~/.awsdo/config.json, first moving over a legacy
 // awsdo_config.json found next to the executable.

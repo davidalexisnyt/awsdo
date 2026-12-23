@@ -1,7 +1,13 @@
 awsdo - AWS CLI wrapper utility
 
 USAGE:
-    awsdo <command> [options]
+    awsdo [--config <file>] <command> [options]
+
+GLOBAL OPTIONS:
+    --config <file>   Use <file> instead of ~/.awsdo/config.json. The file is
+                      created if missing, and command history is kept in
+                      <file>.history. Useful for testing without touching
+                      your real configuration. Must come before the command.
 
 COMMANDS:
     init            Initialize AWS CLI, SSM plugin, and AWS SSO profile

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"golang.org/x/term"
@@ -102,4 +103,20 @@ func askForLine(question string) (string, error) {
 	}
 
 	return strings.TrimSpace(answer), nil
+}
+
+// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+// askForNumber prompts for an integer between lowest and highest, inclusive.
+func askForNumber(question string, lowest, highest int) (int, error) {
+	line, err := askForLine(question)
+	if err != nil {
+		return 0, err
+	}
+
+	number, err := strconv.Atoi(strings.TrimSpace(line))
+	if err != nil || number < lowest || number > highest {
+		return 0, fmt.Errorf("invalid selection")
+	}
+
+	return number, nil
 }

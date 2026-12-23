@@ -47,10 +47,9 @@ func login(args []string, config *Configuration) error {
 }
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-func isLoggedIn(profile string) bool {
-	//aws sts get-caller-identity --profile spg --query Account
-	// if exit code is non-zero, then we're not logged in.
-
+// isLoggedIn reports whether the profile has working credentials. A non-zero exit from the AWS
+// CLI means "not logged in"; an error means the CLI could not be run at all.
+func isLoggedIn(profile string) (bool, error) {
 	args := []string{"sts", "get-caller-identity", "--query", "Account"}
 
 	if len(profile) != 0 {
@@ -60,13 +59,28 @@ func isLoggedIn(profile string) bool {
 	command := exec.Command("aws", args...)
 
 	if err := command.Start(); err != nil {
-		fmt.Printf("Failed to authenticate %s", err.Error())
-		os.Exit(1)
+		return false, fmt.Errorf("failed to authenticate: %v", err)
 	}
 
-	if err := command.Wait(); err != nil {
-		return false
+	return command.Wait() == nil, nil
+}
+
+// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+// ensureLoggedIn starts an SSO login when the profile has no working credentials.
+func ensureLoggedIn(profile string, config *Configuration) error {
+	loggedIn, err := isLoggedIn(profile)
+	if err != nil {
+		return err
 	}
 
-	return true
+	if loggedIn {
+		return nil
+	}
+
+	var loginArgs []string
+	if profile != "" {
+		loginArgs = []string{"--profile", profile}
+	}
+
+	return login(loginArgs, config)
 }

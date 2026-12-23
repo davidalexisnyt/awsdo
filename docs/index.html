@@ -900,17 +900,18 @@ awsdo profiles rm &lt;profile name&gt;</code></pre>
             steps.
           </li>
           <li>
-            It runs AWS commands to query for available database instances, then
+            It runs AWS commands to query for database instances whose identifier
+            contains the filter substring (provided with
+            <code>--filter</code> / <code>-f</code> or prompted), then
             displays the list to us, asking us to select the one we're
             interested in. The endpoint name and port for the server are saved
             automatically.
           </li>
           <li>
-            It then runs AWS commands to get a list of available EC2 instances
-            whose Name tag contains the filter substring (provided with
-            <code>--filter</code> / <code>-f</code> or prompted), presents the
-            list so we can pick the appropriate bastion host, and saves that
-            filter in the configuration for later updates.
+            It then runs AWS commands to get a list of EC2 instances whose Name
+            tag contains "bastion", presents the list so we can pick the
+            appropriate bastion host, and saves the database filter in the
+            configuration for later updates.
           </li>
           <li>
             It asks us for a name for our new bastion tunnel configuration.

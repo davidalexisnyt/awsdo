@@ -26,8 +26,8 @@ SUBCOMMANDS:
             Shortcut: ls
 
     add     Interactively configure a new bastion by querying AWS for RDS
-            databases and EC2 instances whose Name tag contains the filter
-            substring (same as instances add). The filter is saved for later
+            databases whose identifier contains the filter substring, and for
+            EC2 instances named like a bastion. The filter is saved for later
             updates.
 
     update  Refresh an existing bastion's EC2 instance from AWS. Bastion name
@@ -56,7 +56,7 @@ SUBCOMMANDS:
 
 OPTIONS:
     --profile, -p    AWS CLI profile to use
-    --filter, -f     Substring for EC2 Name tag when listing bastion instances
+    --filter, -f     Substring of the RDS database identifier to search for
                      (for add and update commands; saved for future updates)
     --name, -n       Bastion name (for remove only; update uses a positional name)
     --host           Remote host to set (for set command)
@@ -75,9 +75,9 @@ LIST COMMAND:
 
 ADD COMMAND:
     Provides an interactive interface to configure new bastions. The tool will:
-    1. Prompt for filter text (or use --filter / -f) to find EC2 bastion hosts
+    1. Prompt for filter text (or use --filter / -f) to find RDS databases
     2. Query and display available RDS databases matching the filter
-    3. Query and display available bastion EC2 instances matching the filter
+    3. Query and display EC2 instances whose Name tag contains "bastion"
     4. Allow you to select a database and bastion instance
     5. Auto-generate a bastion name or prompt for one
     6. Auto-find an available local port
@@ -90,10 +90,11 @@ UPDATE COMMAND:
     1. Resolve profile from -p, or from the single matching configured bastion
        name, or prompt if multiple profiles have the same name
     2. Use --filter / -f, or the saved filter from configuration, or prompt
-       (default suggestion: bastion)
+       (the filter applies to RDS database identifiers only)
     3. Query RDS databases matching the filter; if exactly one matches, select
        it automatically and update host/port from it
-    4. Query EC2 bastion instances; if exactly one matches, select it
+    4. Query EC2 instances whose Name tag contains "bastion"; if exactly one
+       matches, select it
        automatically
     5. Preserve existing host, port, and local port when no DB is selected
 
@@ -115,7 +116,7 @@ SET COMMAND:
         --host <host>          Set the remote database host
         --port <n>             Set the remote database port
         --local-port <n>       Set the local tunnel port
-        --filter <text>        Set the EC2 Name tag filter used by update
+        --filter <text>        Set the RDS database filter used by update
 
     The bastion name is a positional argument (or prompted). Flags and the
     name can appear in any order.

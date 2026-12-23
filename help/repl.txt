@@ -29,7 +29,7 @@ COMMANDS:
     - bastions (list/ls, add, update, remove/rm)
     - history (run <number>, clear)
     - help, :help, .h
-    - docs
+    - docs (stop)
     - clear/cls/clr/.c
 
 COMMAND SHORTCUTS:

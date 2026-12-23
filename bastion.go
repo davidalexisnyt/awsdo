@@ -86,201 +86,32 @@ func listBastions(args []string, config *Configuration) error {
 	}
 	sort.Strings(profileNames)
 
-	// Calculate maximum column widths from all bastions
-	maxNameWidth := len("Name") // Start with header width
-	maxHostWidth := len("Host")
-	maxInstanceWidth := len("Instance")
-	maxPortWidth := len("Port")
-	maxLocalPortWidth := len("LPort")
+	rowsByProfile := make(map[string][][]string, len(profileGroups))
 
-	// Iterate through all bastions to find maximum widths
-	for _, bastions := range profileGroups {
-		for _, row := range bastions {
-			// Calculate name width (including "*" for default)
-			name := row.BastionName
-			if row.IsDefault {
-				name = "*" + name
-			}
-			if len(name) > maxNameWidth {
-				maxNameWidth = len(name)
-			}
-
-			// Calculate other column widths
-			if len(row.Bastion.Host) > maxHostWidth {
-				maxHostWidth = len(row.Bastion.Host)
-			}
-			if len(row.Bastion.Instance) > maxInstanceWidth {
-				maxInstanceWidth = len(row.Bastion.Instance)
-			}
-
-			// Port and Local Port as strings
-			portStr := strconv.Itoa(row.Bastion.Port)
-			if len(portStr) > maxPortWidth {
-				maxPortWidth = len(portStr)
-			}
-
-			localPortStr := strconv.Itoa(row.Bastion.LocalPort)
-			if len(localPortStr) > maxLocalPortWidth {
-				maxLocalPortWidth = len(localPortStr)
-			}
-		}
-	}
-
-	// Add 2 characters padding for readability
-	const padding = 2
-	colNameWidth := maxNameWidth + padding
-	colHostWidth := maxHostWidth + padding
-	colInstanceWidth := maxInstanceWidth + padding
-	colPortWidth := maxPortWidth + padding
-	colLocalPortWidth := maxLocalPortWidth + padding
-
-	// Helper function to truncate string to width
-	truncate := func(s string, width int) string {
-		if len(s) > width {
-			return s[:width-3] + "..."
-		}
-		return s + strings.Repeat(" ", width-len(s))
-	}
-
-	// Helper function to format integer to string with padding
-	formatInt := func(n int, width int) string {
-		s := strconv.Itoa(n)
-		if len(s) > width {
-			return s[:width-3] + "..."
-		}
-		return s + strings.Repeat(" ", width-len(s))
-	}
-
-	// ANSI escape codes for bold
-	bold := "\033[1m"
-	reset := "\033[0m"
-
-	fmt.Println()
-
-	// Display each profile group
-	for i, profileName := range profileNames {
-		bastions := profileGroups[profileName]
-
-		// Print profile header
-		if i > 0 {
-			fmt.Println()
-		}
-		fmt.Printf("%sProfile: %s%s\n", bold, profileName, reset)
-
-		// Print top border
-		fmt.Printf("┌%s┬%s┬%s┬%s┬%s┐\n",
-			strings.Repeat("─", colNameWidth),
-			strings.Repeat("─", colHostWidth),
-			strings.Repeat("─", colInstanceWidth),
-			strings.Repeat("─", colPortWidth),
-			strings.Repeat("─", colLocalPortWidth))
-
-		// Print header row
-		fmt.Printf("│%s%s%s│%s%s%s│%s%s%s│%s%s%s│%s%s%s│\n",
-			bold, truncate("Name", colNameWidth), reset,
-			bold, truncate("Host", colHostWidth), reset,
-			bold, truncate("Instance", colInstanceWidth), reset,
-			bold, truncate("Port", colPortWidth), reset,
-			bold, truncate("LPort", colLocalPortWidth), reset)
-
-		// Print separator between header and data
-		fmt.Printf("├%s┼%s┼%s┼%s┼%s┤\n",
-			strings.Repeat("─", colNameWidth),
-			strings.Repeat("─", colHostWidth),
-			strings.Repeat("─", colInstanceWidth),
-			strings.Repeat("─", colPortWidth),
-			strings.Repeat("─", colLocalPortWidth))
-
-		// Print data rows
+	for profileName, bastions := range profileGroups {
 		for _, row := range bastions {
 			name := row.BastionName
 			if row.IsDefault {
 				name = "*" + name
 			}
 
-			fmt.Printf("│%s│%s│%s│%s│%s│\n",
-				truncate(name, colNameWidth),
-				truncate(row.Bastion.Host, colHostWidth),
-				truncate(row.Bastion.Instance, colInstanceWidth),
-				formatInt(row.Bastion.Port, colPortWidth),
-				formatInt(row.Bastion.LocalPort, colLocalPortWidth))
+			rowsByProfile[profileName] = append(rowsByProfile[profileName], []string{
+				name,
+				row.Bastion.Host,
+				row.Bastion.Instance,
+				strconv.Itoa(row.Bastion.Port),
+				strconv.Itoa(row.Bastion.LocalPort),
+			})
 		}
-
-		// Print bottom border
-		fmt.Printf("└%s┴%s┴%s┴%s┴%s┘\n",
-			strings.Repeat("─", colNameWidth),
-			strings.Repeat("─", colHostWidth),
-			strings.Repeat("─", colInstanceWidth),
-			strings.Repeat("─", colPortWidth),
-			strings.Repeat("─", colLocalPortWidth))
 	}
 
-	fmt.Println()
+	printProfileTables([]string{"Name", "Host", "Instance", "Port", "LPort"}, profileNames, rowsByProfile)
 
 	return nil
 }
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-type bastionByNameMatch struct {
-	ProfileKey  string
-	BastionName string
-	Bastion     Bastion
-}
-
-// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-func findBastionsByNameAcrossProfiles(config *Configuration, name string) []bastionByNameMatch {
-	var out []bastionByNameMatch
-	if config.Profiles == nil {
-		return out
-	}
-
-	for pk, prof := range config.Profiles {
-		if prof.Bastions == nil {
-			continue
-		}
-
-		if b, ok := prof.Bastions[name]; ok {
-			out = append(out, bastionByNameMatch{
-				ProfileKey:  pk,
-				BastionName: name,
-				Bastion:     b,
-			})
-		}
-	}
-
-	return out
-}
-
-// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-func promptChooseAmongBastionMatches(matches []bastionByNameMatch) (bastionByNameMatch, error) {
-	if len(matches) == 0 {
-		return bastionByNameMatch{}, fmt.Errorf("no matches")
-	}
-
-	if len(matches) == 1 {
-		return matches[0], nil
-	}
-
-	fmt.Println("Multiple configured bastions match this name:")
-	for i, m := range matches {
-		fmt.Printf("  %d. profile=%s  instance=%s  host=%s\n", i+1, m.ProfileKey, m.Bastion.Instance, m.Bastion.Host)
-	}
-
-	line, err := askForLine("Select number: ")
-	if err != nil {
-		return bastionByNameMatch{}, err
-	}
-
-	idx, err := strconv.Atoi(strings.TrimSpace(line))
-	if err != nil || idx < 1 || idx > len(matches) {
-		return bastionByNameMatch{}, fmt.Errorf("invalid selection")
-	}
-
-	return matches[idx-1], nil
-}
-
-// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-// fetchRDSDatabases queries RDS databases matching filter and prints the numbered result list.
+// fetchRDSDatabases queries RDS databases whose identifier contains filter and prints the numbered result list.
 // An empty result is not an error; callers decide how to proceed.
 func fetchRDSDatabases(profile, filter string) ([]RDSDatabase, error) {
 	fmt.Println("\nQuerying RDS databases...")
@@ -304,11 +135,11 @@ func fetchRDSDatabases(profile, filter string) ([]RDSDatabase, error) {
 }
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-// fetchBastionInstances queries EC2 bastion instances matching filter and fails when none exist.
-func fetchBastionInstances(profile, filter string) ([]EC2Instance, error) {
+// fetchBastionInstances queries EC2 instances named like a bastion and fails when none exist.
+func fetchBastionInstances(profile string) ([]EC2Instance, error) {
 	fmt.Println("\nQuerying bastion instances...")
 
-	instances, err := queryBastionInstances(profile, filter)
+	instances, err := queryEC2Instances(profile, bastionNameFilter)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query bastion instances: %v", err)
 	}
@@ -318,6 +149,53 @@ func fetchBastionInstances(profile, filter string) ([]EC2Instance, error) {
 	}
 
 	return instances, nil
+}
+
+// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+// chooseDatabase asks which of the listed databases to use, or none. It returns nil when the user
+// skips or the list is empty. With autoSelectSingle, a lone result is chosen without asking.
+func chooseDatabase(databases []RDSDatabase, autoSelectSingle bool) (*RDSDatabase, error) {
+	if len(databases) == 0 {
+		return nil, nil
+	}
+
+	if autoSelectSingle && len(databases) == 1 {
+		fmt.Printf("\nAutomatically selected database '%s' (%s) since it's the only result.\n", databases[0].DBInstanceIdentifier, databases[0].Engine)
+		return &databases[0], nil
+	}
+
+	choice, err := askForNumber("\nSelect database number (or 0 to skip): ", 0, len(databases))
+	if err != nil {
+		return nil, err
+	}
+
+	if choice == 0 {
+		return nil, nil
+	}
+
+	return &databases[choice-1], nil
+}
+
+// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+// chooseBastionInstance lists the instances and asks which one to use. With autoSelectSingle, a
+// lone result is chosen without asking.
+func chooseBastionInstance(instances []EC2Instance, autoSelectSingle bool) (EC2Instance, error) {
+	if autoSelectSingle && len(instances) == 1 {
+		fmt.Printf("\nAutomatically selected bastion instance '%s' (ID: %s) since it's the only result.\n", instances[0].Name, instances[0].Instance)
+		return instances[0], nil
+	}
+
+	fmt.Println("\nAvailable bastion instances:")
+	for i, inst := range instances {
+		fmt.Printf("  %d. %s (%s)\n", i+1, inst.Name, inst.Instance)
+	}
+
+	choice, err := askForNumber("\nSelect bastion instance number: ", 1, len(instances))
+	if err != nil {
+		return EC2Instance{}, err
+	}
+
+	return instances[choice-1], nil
 }
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -341,13 +219,8 @@ func addBastion(args []string, config *Configuration) error {
 		return err
 	}
 
-	// Ensure that we're logged in before running the command
-	if !isLoggedIn(currentProfile) {
-		loginArgs := []string{"--profile", currentProfile}
-
-		if err := login(loginArgs, config); err != nil {
-			return err
-		}
+	if err := ensureLoggedIn(currentProfile, config); err != nil {
+		return err
 	}
 
 	profileInfo := config.Profiles[currentProfile]
@@ -356,20 +229,9 @@ func addBastion(args []string, config *Configuration) error {
 		profileInfo.Bastions = make(map[string]Bastion)
 	}
 
-	var filter string
-	if *filterFlag != "" {
-		filter = *filterFlag
-	} else if *filterShort != "" {
-		filter = *filterShort
-	} else {
-		filterInput, err := askForLine("Enter filter text for bastion EC2 Name tag (substring match): ")
-		if err != nil {
-			return err
-		}
-		filter = strings.TrimSpace(filterInput)
-		if filter == "" {
-			return fmt.Errorf("filter text cannot be empty")
-		}
+	filter, err := resolveFilter(*filterFlag, *filterShort, "", "Enter filter text for RDS database identifier (substring match): ", false)
+	if err != nil {
+		return err
 	}
 
 	databases, err := fetchRDSDatabases(currentProfile, filter)
@@ -377,47 +239,20 @@ func addBastion(args []string, config *Configuration) error {
 		return err
 	}
 
-	var selectedDB *RDSDatabase
-
-	if len(databases) > 0 {
-		dbSelection, err := askForLine("\nSelect database number (or 0 to skip): ")
-		if err != nil {
-			return err
-		}
-		dbIndex, err := strconv.Atoi(strings.TrimSpace(dbSelection))
-
-		if err != nil || dbIndex < 0 || dbIndex > len(databases) {
-			return fmt.Errorf("invalid selection")
-		}
-
-		if dbIndex > 0 {
-			selectedDB = &databases[dbIndex-1]
-		}
-	}
-
-	bastionInstances, err := fetchBastionInstances(currentProfile, "")
+	selectedDB, err := chooseDatabase(databases, false)
 	if err != nil {
 		return err
 	}
 
-	// Display bastion instances and let user select
-	fmt.Println("\nAvailable bastion instances:")
-
-	for i, inst := range bastionInstances {
-		fmt.Printf("  %d. %s (%s)\n", i+1, inst.Name, inst.Instance)
-	}
-
-	instSelection, err := askForLine("\nSelect bastion instance number: ")
+	bastionInstances, err := fetchBastionInstances(currentProfile)
 	if err != nil {
 		return err
 	}
-	instIndex, err := strconv.Atoi(strings.TrimSpace(instSelection))
 
-	if err != nil || instIndex < 1 || instIndex > len(bastionInstances) {
-		return fmt.Errorf("invalid selection")
+	selectedBastionInstance, err := chooseBastionInstance(bastionInstances, false)
+	if err != nil {
+		return err
 	}
-
-	selectedBastionInstance := bastionInstances[instIndex-1]
 
 	// Get bastion name
 	bastionName, err := askForLine("\nEnter bastion name: ")
@@ -523,7 +358,7 @@ func addBastion(args []string, config *Configuration) error {
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 func updateBastion(args []string, config *Configuration) error {
-	flagTokens, positionals := partitionUpdateSubcommandArgs(args)
+	flagTokens, positionals := partitionFlagArgs(args)
 
 	flagSet := flag.NewFlagSet("bastions update", flag.ContinueOnError)
 	profile := flagSet.String("profile", "", "--profile <aws cli profile>")
@@ -556,31 +391,9 @@ func updateBastion(args []string, config *Configuration) error {
 		}
 	}
 
-	profileExplicit := *profile != "" || *profileShort != ""
-
-	var currentProfile string
-	var err error
-
-	if profileExplicit {
-		currentProfile, err = ensureProfile(config, profile, profileShort)
-		if err != nil {
-			return err
-		}
-	} else {
-		matches := findBastionsByNameAcrossProfiles(config, targetBastionName)
-		switch len(matches) {
-		case 0:
-			return fmt.Errorf("no configured bastion named '%s' in any profile", targetBastionName)
-		case 1:
-			currentProfile = matches[0].ProfileKey
-		default:
-			chosen, err := promptChooseAmongBastionMatches(matches)
-			if err != nil {
-				return err
-			}
-
-			currentProfile = chosen.ProfileKey
-		}
+	currentProfile, err := resolveProfileForName(config, profile, profileShort, "bastion", targetBastionName, bastionProfileMatches(config, targetBastionName))
+	if err != nil {
+		return err
 	}
 
 	if config.Profiles == nil {
@@ -595,11 +408,8 @@ func updateBastion(args []string, config *Configuration) error {
 		}
 	}
 
-	if !isLoggedIn(currentProfile) {
-		loginArgs := []string{"--profile", currentProfile}
-		if err := login(loginArgs, config); err != nil {
-			return err
-		}
+	if err := ensureLoggedIn(currentProfile, config); err != nil {
+		return err
 	}
 
 	profileInfo := config.Profiles[currentProfile]
@@ -623,20 +433,9 @@ func updateBastion(args []string, config *Configuration) error {
 		existingBastionID = newID
 	}
 
-	var filter string
-	if *filterFlag != "" {
-		filter = *filterFlag
-	} else if *filterShort != "" {
-		filter = *filterShort
-	} else if existingBastion.Filter != "" {
-		filter = existingBastion.Filter
-	} else {
-		filterInput, err := askForLine("Enter bastion EC2 Name-tag filter substring [bastion]: ")
-		if err != nil {
-			return err
-		}
-
-		filter = strings.TrimSpace(filterInput)
+	filter, err := resolveFilter(*filterFlag, *filterShort, existingBastion.Filter, "Enter filter text for RDS database identifier (blank for all): ", true)
+	if err != nil {
+		return err
 	}
 
 	databases, err := fetchRDSDatabases(currentProfile, filter)
@@ -644,52 +443,19 @@ func updateBastion(args []string, config *Configuration) error {
 		return err
 	}
 
-	var selectedDB *RDSDatabase
-	if len(databases) == 1 {
-		selectedDB = &databases[0]
-		fmt.Printf("\nAutomatically selected database '%s' (%s) since it's the only result.\n", selectedDB.DBInstanceIdentifier, selectedDB.Engine)
-	} else if len(databases) > 1 {
-		dbSelection, err := askForLine("\nSelect database number (or 0 to skip): ")
-		if err != nil {
-			return err
-		}
-
-		dbIndex, err := strconv.Atoi(strings.TrimSpace(dbSelection))
-		if err != nil || dbIndex < 0 || dbIndex > len(databases) {
-			return fmt.Errorf("invalid selection")
-		}
-
-		if dbIndex > 0 {
-			selectedDB = &databases[dbIndex-1]
-		}
-	}
-
-	bastionInstances, err := fetchBastionInstances(currentProfile, "")
+	selectedDB, err := chooseDatabase(databases, true)
 	if err != nil {
 		return err
 	}
 
-	var selectedBastionInstance EC2Instance
-	if len(bastionInstances) == 1 {
-		selectedBastionInstance = bastionInstances[0]
-		fmt.Printf("\nAutomatically selected bastion instance '%s' (ID: %s) since it's the only result.\n", selectedBastionInstance.Name, selectedBastionInstance.Instance)
-	} else {
-		fmt.Println("\nAvailable bastion instances:")
-		for i, inst := range bastionInstances {
-			fmt.Printf("  %d. %s (%s)\n", i+1, inst.Name, inst.Instance)
-		}
+	bastionInstances, err := fetchBastionInstances(currentProfile)
+	if err != nil {
+		return err
+	}
 
-		instSelection, err := askForLine("\nSelect bastion instance number: ")
-		if err != nil {
-			return err
-		}
-
-		instIndex, err := strconv.Atoi(strings.TrimSpace(instSelection))
-		if err != nil || instIndex < 1 || instIndex > len(bastionInstances) {
-			return fmt.Errorf("invalid selection")
-		}
-
-		selectedBastionInstance = bastionInstances[instIndex-1]
+	selectedBastionInstance, err := chooseBastionInstance(bastionInstances, true)
+	if err != nil {
+		return err
 	}
 
 	// Update bastion configuration
@@ -734,44 +500,8 @@ func updateBastion(args []string, config *Configuration) error {
 }
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-// partitionSetBastionArgs splits args into flag tokens (consumed as flag+value pairs) and bare
-// positional arguments. This allows mixing a positional bastion name with flags in any order,
-// e.g. "my-bastion --port 5433" or "--port 5433 my-bastion".
-// partitionBastionArgs splits arguments into flag tokens and positionals so that
-// flags may appear after the bastion name, which Go's flag package rejects.
-// Every bastion flag takes a value, so consuming the token after a flag is safe.
-func partitionBastionArgs(args []string) (forFlagSet []string, positionals []string) {
-	i := 0
-
-	for i < len(args) {
-		a := args[i]
-		if strings.HasPrefix(a, "-") {
-			if strings.Contains(a, "=") {
-				// --flag=value form: single self-contained token
-				forFlagSet = append(forFlagSet, a)
-				i++
-			} else {
-				// --flag value form: consume the next token as the value
-				forFlagSet = append(forFlagSet, a)
-				i++
-
-				if i < len(args) && !strings.HasPrefix(args[i], "-") {
-					forFlagSet = append(forFlagSet, args[i])
-					i++
-				}
-			}
-		} else {
-			positionals = append(positionals, a)
-			i++
-		}
-	}
-
-	return forFlagSet, positionals
-}
-
-// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 func setBastion(args []string, config *Configuration) error {
-	flagTokens, positionals := partitionBastionArgs(args)
+	flagTokens, positionals := partitionFlagArgs(args)
 
 	flagSet := flag.NewFlagSet("bastions set", flag.ContinueOnError)
 	profile := flagSet.String("profile", "", "--profile <aws cli profile>")
@@ -815,29 +545,9 @@ func setBastion(args []string, config *Configuration) error {
 		}
 	}
 
-	profileExplicit := *profile != "" || *profileShort != ""
-	var currentProfile string
-	var err error
-
-	if profileExplicit {
-		currentProfile, err = ensureProfile(config, profile, profileShort)
-		if err != nil {
-			return err
-		}
-	} else {
-		matches := findBastionsByNameAcrossProfiles(config, targetBastionName)
-		switch len(matches) {
-		case 0:
-			return fmt.Errorf("no configured bastion named '%s' in any profile", targetBastionName)
-		case 1:
-			currentProfile = matches[0].ProfileKey
-		default:
-			chosen, err := promptChooseAmongBastionMatches(matches)
-			if err != nil {
-				return err
-			}
-			currentProfile = chosen.ProfileKey
-		}
+	currentProfile, err := resolveProfileForName(config, profile, profileShort, "bastion", targetBastionName, bastionProfileMatches(config, targetBastionName))
+	if err != nil {
+		return err
 	}
 
 	profileInfo := config.Profiles[currentProfile]
@@ -887,7 +597,7 @@ func setBastion(args []string, config *Configuration) error {
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 func startBastionTunnel(args []string, config *Configuration) error {
-	flagTokens, positionals := partitionBastionArgs(args)
+	flagTokens, positionals := partitionFlagArgs(args)
 
 	flagSet := flag.NewFlagSet("bastion", flag.ContinueOnError)
 	profile := flagSet.String("profile", "", "--profile <aws cli profile>")
@@ -1075,15 +785,8 @@ func startBastionTunnel(args []string, config *Configuration) error {
 		commandArgs = append(commandArgs, "--profile", bastionProfile)
 	}
 
-	// Ensure that we're logged in before running the command
-	if !isLoggedIn(bastionProfile) {
-		args := []string{}
-
-		if len(bastionProfile) != 0 {
-			args = append(args, "--profile", bastionProfile)
-		}
-
-		login(args, config)
+	if err := ensureLoggedIn(bastionProfile, config); err != nil {
+		return err
 	}
 
 	keepAliveSeconds := bastion.KeepAliveSeconds
@@ -1180,16 +883,8 @@ func startBastionTunnel(args []string, config *Configuration) error {
 		}
 
 		// Sessions also end when SSO credentials expire.
-		if !isLoggedIn(bastionProfile) {
-			loginArgs := []string{}
-
-			if bastionProfile != "" {
-				loginArgs = append(loginArgs, "--profile", bastionProfile)
-			}
-
-			if loginErr := login(loginArgs, config); loginErr != nil {
-				return loginErr
-			}
+		if err := ensureLoggedIn(bastionProfile, config); err != nil {
+			return err
 		}
 
 		waitForLocalPortRelease(bastion.LocalPort, portReleaseTimeout)
@@ -1341,30 +1036,9 @@ func renameBastion(args []string, config *Configuration) error {
 		return fmt.Errorf("new name is the same as the current name")
 	}
 
-	profileExplicit := *profile != "" || *profileShort != ""
-
-	var currentProfile string
-	var err error
-
-	if profileExplicit {
-		currentProfile, err = ensureProfile(config, profile, profileShort)
-		if err != nil {
-			return err
-		}
-	} else {
-		matches := findBastionsByNameAcrossProfiles(config, oldName)
-		switch len(matches) {
-		case 0:
-			return fmt.Errorf("no configured bastion named '%s' in any profile", oldName)
-		case 1:
-			currentProfile = matches[0].ProfileKey
-		default:
-			chosen, err := promptChooseAmongBastionMatches(matches)
-			if err != nil {
-				return err
-			}
-			currentProfile = chosen.ProfileKey
-		}
+	currentProfile, err := resolveProfileForName(config, profile, profileShort, "bastion", oldName, bastionProfileMatches(config, oldName))
+	if err != nil {
+		return err
 	}
 
 	profileInfo, ok := config.Profiles[currentProfile]

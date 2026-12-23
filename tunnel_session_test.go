@@ -126,7 +126,7 @@ func TestReconnectDelayGrowsAndCaps(t *testing.T) {
 	}
 }
 
-func TestPartitionBastionArgsKeepsFlagsAfterName(t *testing.T) {
+func TestPartitionFlagArgsKeepsFlagsAfterName(t *testing.T) {
 	tests := []struct {
 		name            string
 		args            []string
@@ -152,6 +152,12 @@ func TestPartitionBastionArgsKeepsFlagsAfterName(t *testing.T) {
 			wantPositionals: []string{"my-db"},
 		},
 		{
+			name:            "filter and profile flags after name",
+			args:            []string{"my-bastion", "-f", "orders", "--profile=dev"},
+			wantFlags:       []string{"-f", "orders", "--profile=dev"},
+			wantPositionals: []string{"my-bastion"},
+		},
+		{
 			name:      "no positionals",
 			args:      []string{"--profile", "dev"},
 			wantFlags: []string{"--profile", "dev"},
@@ -160,7 +166,7 @@ func TestPartitionBastionArgsKeepsFlagsAfterName(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			flags, positionals := partitionBastionArgs(test.args)
+			flags, positionals := partitionFlagArgs(test.args)
 
 			if !equalStrings(flags, test.wantFlags) {
 				t.Errorf("flags = %v, want %v", flags, test.wantFlags)
