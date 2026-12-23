@@ -171,8 +171,7 @@ func runHistoryEntryInCLI(command string, args []string) {
 		return
 	}
 
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 		os.Exit(exitErr.ExitCode())
 	}
 

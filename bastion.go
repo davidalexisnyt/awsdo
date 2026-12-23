@@ -664,8 +664,7 @@ func updateBastion(args []string, config *Configuration) error {
 		}
 	}
 
-	filter = "bastion"
-	bastionInstances, err := fetchBastionInstances(currentProfile, filter)
+	bastionInstances, err := fetchBastionInstances(currentProfile, "")
 	if err != nil {
 		return err
 	}

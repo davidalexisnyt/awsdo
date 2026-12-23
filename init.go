@@ -818,8 +818,8 @@ func removeProfileFromAWSConfig(configPath, profileName string) error {
 		trimmed := strings.TrimSpace(line)
 
 		// Check if this line starts a new section
-		if strings.HasPrefix(trimmed, "[profile ") {
-			sectionName := strings.TrimPrefix(trimmed, "[profile ")
+		if after, ok := strings.CutPrefix(trimmed, "[profile "); ok {
+			sectionName := after
 			sectionName = strings.TrimSuffix(sectionName, "]")
 			sectionName = strings.TrimSpace(sectionName)
 			if sectionName == profileName {

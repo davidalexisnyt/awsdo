@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -22,8 +23,8 @@ func profileExistsInAWSConfig(name string) bool {
 
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
-		if strings.HasPrefix(line, "[profile ") {
-			profileName := strings.TrimPrefix(line, "[profile ")
+		if after, ok := strings.CutPrefix(line, "[profile "); ok {
+			profileName := after
 			profileName = strings.TrimSuffix(profileName, "]")
 			profileName = strings.TrimSpace(profileName)
 			if profileName == name {
@@ -177,9 +178,9 @@ func listProfiles(args []string, config *Configuration) error {
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
-		if strings.HasPrefix(line, "[profile ") {
+		if after, ok := strings.CutPrefix(line, "[profile "); ok {
 			// Extract profile name: [profile name] -> name
-			name := strings.TrimPrefix(line, "[profile ")
+			name := after
 			name = strings.TrimSuffix(name, "]")
 			name = strings.TrimSpace(name)
 			if name != "" {
@@ -208,13 +209,7 @@ func listProfiles(args []string, config *Configuration) error {
 		if *profileShort != "" {
 			targetProfile = *profileShort
 		}
-		found := false
-		for _, p := range profiles {
-			if p == targetProfile {
-				found = true
-				break
-			}
-		}
+		found := slices.Contains(profiles, targetProfile)
 		if !found {
 			fmt.Printf("\nProfile '%s' not found in AWS config.\n", targetProfile)
 			fmt.Println()
