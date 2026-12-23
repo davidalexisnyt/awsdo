@@ -17,7 +17,7 @@ import (
 	"strings"
 )
 
-var Version = "1.1.2"
+var Version = "1.1.3"
 
 // Commands that never change configuration, so they skip history recording and saving.
 var readOnlyCommands = map[string]struct{}{
